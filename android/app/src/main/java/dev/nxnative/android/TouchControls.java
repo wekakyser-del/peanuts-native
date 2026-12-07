@@ -35,7 +35,8 @@ import java.util.Arrays;
  * defense) at the same positions, flipped by a small ATK / DEF toggle at the top centre. Their size is the panel's "FC button size" (70..130 %,
  * 100 % the screenshots' size), and the layout editor drags each one on its own (kept per screen shape). A small + button at the top centre opens the
  * game's pause menu, a tactics D-pad below the left stick changes tactics / mentality and navigates menus, and the panel's "FC Mobile buttons" switch
- * turns the whole overlay off for the standard 6-group layout (menus). The host only ever sees plain controls:
+ * turns the whole overlay off for the standard 6-group layout (menus). A small L·R trigger at the top centre shows two plain L and R buttons for
+ * menus (tab switching, change player, teammate press); they hide 5 s later or when the finger lifts. The host only ever sees plain controls:
  * the visible buttons plus hidden helpers (R, L, X, Y, a second B, the right stick) that the scripted gestures press. A swipe or double-tap on a
  * button is read here, in the overlay, and replayed as synthetic touches at the controls' centres (Native.touch with ids the host has never seen: real Android ids are small).
  * The game enforces what a player can do (skill stars, the shot's power); the overlay only presses the buttons.
@@ -48,7 +49,8 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
-    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad)
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons); FC_LR is fixed, so it has no drag offset and the fdx/fdy arrays stay size 7
+    private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_TAP_MAX_MS = 350;    // a tap ends this soon after it starts
     private static final int FC_DOUBLE_MS = 250;     // the second tap of a double-tap lands within this of the first tap's end (PASS and THROUGH pay this delay on every single tap: the first tap cannot go out until the window closes)
@@ -57,6 +59,7 @@ final class TouchControls extends View {
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (finesse, chip, driven pass, lob) holds
     private static final int FC_FLICK_MS = 90;       // a scripted stick flick's travel time
     private static final int FC_GK_MAX_MS = 2000;    // the goalkeeper rush holds Y at most this long (the finger's lift ends it sooner)
+    private static final int FC_LR_SHOW_MS = 5000;  // the quick L / R pair hides this long after the trigger, unless a button is held
 
     private final boolean input;   // the host takes touches (nxhost_input_touch)
     private SharedPreferences prefs() { return Prefs.open(getContext(), "touch_controls"); }   // read again when the other process wrote it (Prefs.open)
@@ -121,6 +124,12 @@ final class TouchControls extends View {
     private int fcLs = -1, fcR = -1, fcL = -1, fcX = -1, fcY = -1, fcB = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers
     private float fcTx, fcTy, fcTr;   // the attack / defense toggle
     private int fcToggleId = -1;
+    // The quick L / R buttons (plain L and R for menus: tab switching, change player, teammate press): hidden until the trigger shows them
+    private boolean fcLrShown;
+    private int fcQuickL = -1, fcQuickR = -1;   // the quick buttons' indices (visible), not the fcL / fcR helpers the gestures press
+    private float fcQTx, fcQTy, fcQTr;   // the trigger's place (top centre, left of the show / hide button)
+    private int fcQrTrigId = -1;
+    private final Runnable fcLrHide = () -> fcLrMaybeHide();   // the 5 s timer: hides the pair unless a button is held (the lift hides it then)
     // One entry per real pointer the FC overlay tracks (at most 10 fingers)
     private final int[] fcPid = new int[10];
     private final int[] fcCtl = new int[10];
@@ -282,6 +291,7 @@ final class TouchControls extends View {
         float bar = picX * w;   // the width of each letterbox bar
         float rStick = 60 * d, rRight = 54 * d, rPad = 50 * d, rFace = 25 * d, rSh = 25 * d, rSmall = 17 * d, rClick = 17 * d, off = 1.65f * rFace;
         n = 0;
+        fcQuickL = fcQuickR = -1;   // the quick buttons are only in the layout while shown (layoutFc below)
         Arrays.fill(fcRole, FC_NONE); Arrays.fill(fcHidden, false);
         if (fcMobile && fcOn) layoutFc(w, h, d, m, y0, bh, bar);
         else {
@@ -324,6 +334,7 @@ final class TouchControls extends View {
         groups(w, h, u);
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
         if (fcMobile && fcOn) { fcTr = 14 * u; fcTx = tx + 5 * tr + fcTr; fcTy = ty; }   // the set toggle, right of the show / hide button
+        if (fcMobile && fcOn) { fcQTr = 14 * u; fcQTx = tx - 110 * u; fcQTy = ty; }   // the L / R trigger, left of the show / hide button (the quick buttons flank it)
         // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
         float[] f = new float[n * 6];
         for (int i = 0; i < n; i++) {
@@ -342,7 +353,8 @@ final class TouchControls extends View {
 
     /** The FC Mobile overlay for FC 27: the left stick and a right cluster of big buttons (attack or defense, same places), a pause (+) button at the
      *  top centre and a tactics D-pad below the left stick, plus the hidden helpers the scripted gestures press (R, L, X, Y, a second B, the right
-     *  stick) far off the view. Positions follow the FC Mobile screenshots: the
+     *  stick) far off the view. The quick L / R buttons sit at the top centre left of the show / hide button, but only while the trigger has shown
+     *  them (fcLrShown). Positions follow the FC Mobile screenshots: the
      *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
      *  button sizes are thumb-sized (48-62 layout units, against 25 for a standard face button), scaled by the panel's FC button size (70..130 %,
      *  100 % the screenshots' size); the layout unit is 1/135 inch, so they keep their physical size whatever the display. Each button also
@@ -382,6 +394,20 @@ final class TouchControls extends View {
         float dr = 50 * d * fcScale;
         int dpad = add(DPAD, UP | DOWN | LEFT | RIGHT, 0, SHAPE_ROUND, lx, ly + rStick + 20 * d + dr, dr, "Tactics");
         fcPlace(dpad, FC_DPAD, w, h, u);
+        // The quick L / R buttons, top centre left of the show / hide button (L, the trigger, R in a row at y 24u): plain L and R for menus
+        // (tab switching, change player, teammate press). Hidden until the trigger shows them; they auto-hide 5 s later or on release.
+        // Fixed positions (no drag offset, no editor drag); the row mirrors the toggle at w/2 + 64u, so nothing overlaps the show / hide button.
+        if (fcLrShown) {
+            float qr = 20 * d * fcScale;   // the pause button's size
+            fcQuickL = add(BUTTON, L, 0, SHAPE_ROUND, w / 2f - 156 * u, 24 * u, qr, "L");
+            fcQuickR = add(BUTTON, R, 0, SHAPE_ROUND, w / 2f - 64 * u, 24 * u, qr, "R");
+            for (int ctl : new int[] {fcQuickL, fcQuickR}) {
+                if (ctl < 0) continue;
+                fcRole[ctl] = FC_LR;
+                cx[ctl] = Math.max(r[ctl], Math.min(w - r[ctl], cx[ctl]));
+                cy[ctl] = Math.max(r[ctl], Math.min(h - r[ctl], cy[ctl]));
+            }
+        }
         // The helpers, far off the view (their radius is a few pixels: no real touch reaches them, and only a synthetic touch at their exact centre drives them)
         float hr = 0.005f * h, hx = -0.6f * w;
         fcR = add(BUTTON, R, 0, SHAPE_ROUND, hx, -0.5f * h, hr, "");
@@ -530,6 +556,7 @@ final class TouchControls extends View {
                 for (int k = 0; k < tool.length; k++) if (tool[k] != null && tool[k].contains(x, y)) { toolTap(k); return true; }
                 if (fcMobile) {   // an FC button drags on its own (it belongs to no group: the group drag below cannot take it)
                     int fc = fcHit(x, y);
+                    if (fc >= 0 && fcRole[fc] == FC_LR) return true;   // the quick L / R buttons stay fixed: the touch does nothing in the editor
                     if (fc >= 0 && fcRole[fc] != FC_NONE) { fcDragCtl = fc; dragId = id; lastX = x; lastY = y; invalidate(); return true; }
                 }
                 dragG = -1;
@@ -685,6 +712,11 @@ final class TouchControls extends View {
                     if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     return true;
                 }
+                if (fcQrTrigId < 0 && onFcQrTrig(x, y)) {   // the L / R trigger, like the set toggle above
+                    fcQrTrigId = id;
+                    if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    return true;
+                }
                 if (toggleId < 0 && onToggle(x, y)) {   // the show / hide button, as below
                     toggleId = id; toggleLong = false;
                     postDelayed(longPress, 600);
@@ -708,6 +740,11 @@ final class TouchControls extends View {
                     if (onFcToggle(e.getX(i), e.getY(i))) fcFlipSet();
                     return true;
                 }
+                if (id == fcQrTrigId) {
+                    fcQrTrigId = -1;
+                    if (onFcQrTrig(e.getX(i), e.getY(i))) fcQrShow();
+                    return true;
+                }
                 if (id == toggleId) {
                     toggleId = -1;
                     removeCallbacks(longPress);
@@ -718,7 +755,7 @@ final class TouchControls extends View {
                 break;
             }
             case MotionEvent.ACTION_CANCEL:
-                fcToggleId = -1; toggleId = -1;
+                fcToggleId = -1; fcQrTrigId = -1; toggleId = -1;
                 removeCallbacks(longPress);
                 fcResetGestures();
                 send(act, 0, 0, 0);
@@ -753,6 +790,7 @@ final class TouchControls extends View {
         int ctl = fcCtl[s];
         if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_MOVE, id, x, y); return; }
         if (fcSent[s] && !fcReleased[s]) send(MotionEvent.ACTION_MOVE, id, x, y);   // a hold's moves go on; a taken-over pointer's do not
+        if (fcRole[ctl] == FC_LR) return;   // the quick L / R buttons are plain holds, no swipe: a slide must not mark the touch fired, or the lift would drop it without an UP and strand the input
         if (fcFired[s] || fcReleased[s]) return;
         float dx = x - fcX0[s], dy = y - fcY0[s];
         float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
@@ -763,11 +801,11 @@ final class TouchControls extends View {
         int s = fcFind(id);
         if (s < 0) { send(MotionEvent.ACTION_UP, id, x, y); return; }   // a touchscreen finger
         if (fcGkOwner == s) fcGkEnd();
+        int ctl = fcCtl[s];
         if (fcReleased[s]) { fcDrop(s); return; }   // the gesture already let go in the host
-        if (fcSent[s]) { send(MotionEvent.ACTION_UP, id, x, y); fcDrop(s); return; }
+        if (fcSent[s]) { send(MotionEvent.ACTION_UP, id, x, y); fcDrop(s); if (fcRole[ctl] == FC_LR) fcLrMaybeHide(); return; }
         if (fcFired[s]) { fcDrop(s); return; }   // a swipe already acted for this touch
         // PASS / THROUGH (attack): the tap waited for the double-tap window
-        int ctl = fcCtl[s];
         long dt = System.currentTimeMillis() - fcT0[s];
         float dx = x - fcX0[s], dy = y - fcY0[s];
         float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
@@ -1007,6 +1045,7 @@ final class TouchControls extends View {
         if (!on) return;
         drawControls(c);
         if (fcMobile && fcOn) drawFcToggle(c);
+        if (fcMobile && fcOn) drawFcQrTrig(c);
     }
 
     /** The attack / defense toggle (top centre, right of the show / hide button): a small circle reading ATK or DEF */
@@ -1020,12 +1059,44 @@ final class TouchControls extends View {
         c.drawText(fcAttack ? "ATK" : "DEF", fcTx, fcTy - (text.descent() + text.ascent()) / 2, text);
     }
     private boolean onFcToggle(float x, float y) { float dx = x - fcTx, dy = y - fcTy, g = fcTr * 1.6f; return fcMobile && dx * dx + dy * dy <= g * g; }
+
+    /** The L / R trigger (top centre, left of the show / hide button): a small circle reading L·R, brighter while the pair is out */
+    private void drawFcQrTrig(Canvas c) {
+        fill.setColor(Color.argb(alpha(fcLrShown ? 0.55f : 0.35f), 0, 0, 0));
+        c.drawCircle(fcQTx, fcQTy, fcQTr, fill);
+        line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
+        c.drawCircle(fcQTx, fcQTy, fcQTr, line);
+        text.setColor(Color.argb(alpha(1f), 255, 255, 255));
+        text.setTextSize(fcQTr * 0.8f);
+        c.drawText("L·R", fcQTx, fcQTy - (text.descent() + text.ascent()) / 2, text);
+    }
+    private boolean onFcQrTrig(float x, float y) { float dx = x - fcQTx, dy = y - fcQTy, g = fcQTr * 1.6f; return fcMobile && fcOn && dx * dx + dy * dy <= g * g; }
     private void fcFlipSet() {
         fcAttack = !fcAttack;
         prefs().edit().putBoolean("fc_attack@" + FC_TITLE_ID, fcAttack).commit();
         fcResetGestures();
         relayout();   // the host's layout changes, so it releases every pointer it held (input_map.c): a held sprint ends on the flip
         Native.note("on-screen controls: FC Mobile set " + (fcAttack ? "attack" : "defense"));
+    }
+
+    /** Whether a quick L / R button is held right now (a tracked pointer on it) */
+    private boolean fcLrHeld() { return (fcQuickL >= 0 && fcTracked(fcQuickL)) || (fcQuickR >= 0 && fcTracked(fcQuickR)); }
+
+    /** Hides the quick L / R pair once no quick button is held any more: a tap hides on its lift (so the tap always registers), and a hold past
+     *  the 5 s mark hides on its lift, never mid-hold. Showing or hiding rebuilds the layout, so the host releases every pointer it held — the
+     *  same as a set flip — which is why the timer never fires while a button is held. */
+    private void fcLrMaybeHide() {
+        if (!fcLrShown || fcLrHeld()) return;
+        removeCallbacks(fcLrHide);
+        fcLrShown = false;
+        relayout();
+    }
+
+    /** The trigger tapped: the pair shows (or the 5 s timer restarts if it is already out) */
+    private void fcQrShow() {
+        removeCallbacks(fcLrHide);
+        if (!fcLrShown) { fcLrShown = true; relayout(); }
+        postDelayed(fcLrHide, FC_LR_SHOW_MS);
     }
 
     private void drawControls(Canvas c) {
@@ -1155,7 +1226,7 @@ final class TouchControls extends View {
         tb.setText("Show / hide button (top centre)"); tb.setChecked(button);
         tb.setOnCheckedChangeListener((b, v) -> setToggleButton(v));
         fb.setText("FC Mobile buttons"); fb.setChecked(fcOn);
-        fb.setOnCheckedChangeListener((b, v) -> { fcOn = v; prefs().edit().putBoolean("fc_on@" + FC_TITLE_ID, v).commit(); fcResetGestures(); relayout(); Native.note("on-screen controls: FC Mobile buttons " + (v ? "on (FC 27)" : "off — the standard layout")); });
+        fb.setOnCheckedChangeListener((b, v) -> { fcOn = v; prefs().edit().putBoolean("fc_on@" + FC_TITLE_ID, v).commit(); fcLrShown = false; removeCallbacks(fcLrHide); fcResetGestures(); relayout(); Native.note("on-screen controls: FC Mobile buttons " + (v ? "on (FC 27)" : "off — the standard layout")); });
         Runnable labels = () -> { ol.setText("Opacity " + (os.getProgress() + 10) + " %"); sl.setText("Size " + (ss.getProgress() + 60) + " %"); fl.setText("FC button size " + (fs.getProgress() + 70) + " %"); };
         labels.run();
         SeekBar.OnSeekBarChangeListener live = new SeekBar.OnSeekBarChangeListener() {
