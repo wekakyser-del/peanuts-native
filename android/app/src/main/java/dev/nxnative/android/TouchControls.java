@@ -58,7 +58,6 @@ final class TouchControls extends View {
     private static final int FC_POWER_MS = 800;   // the SHOOT hold that arms the power shot (the charge ring fills over this long)
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (chip, driven pass, lob) holds
     private static final int FC_RUN_TAP_MS = 150;   // the forward-run trigger tap (THROUGH right): a clean L tap, long enough for the game to register it as a run trigger
-    private static final int FC_RUN_GAP_MS = 80;    // the gap after the L tap before R+Y press, so the game never reads L+Y (a lobbed through)
     private static final int FC_FINESSE_LEAD_MS = 60;   // the finesse modifier R leads A by this long, so the game registers it before the shot
     private static final int FC_FINESSE_HOLD_MS = 280;   // the finesse shot holds this long, so it has the power to lift and curl (the generic 120 ms hold is a weak low shot that stays on the ground)
     private static final int FC_TACKLE_MS = 400;   // defense SPRINT & TACKLE re-taps B (standing tackle) this often while held
@@ -944,7 +943,7 @@ final class TouchControls extends View {
             else fcCombo(s, fcL, ctl);                   // pass and go: L+B
         } else if (role == FC_MID && fcAttack) {
             if (up) fcCombo(s, fcL, ctl);                // lobbed through: L+Y
-            else if (right) fcThroughRun(s, ctl);        // precision through + trigger run: L tap, then R+Y — VERIFY by testing
+            else if (right) fcThroughRun(s);        // forward run ONLY: a clean L tap, then nothing — no pass is played automatically; the user presses THROUGH himself (tap = through ball) if he wants to play the pass — VERIFY by testing
             else if (down) fcCombo2(s, fcL, fcR, ctl);   // driven through: L+R+Y, three buttons at once — VERIFY by testing
             else fcDoublePress(s, ctl);                  // lofted through: Y twice, scripted (not a user double-tap) — VERIFY by testing
         } else if (role == FC_MID) {
@@ -1117,18 +1116,14 @@ final class TouchControls extends View {
         }, 3);
     }
 
-    /** THROUGH swiped right: a forward run AND a precision through — L taps first (a teammate starts running forward), then R+Y (the precision / threaded through). The L tap is a clean 150 ms tap and there is an 80 ms gap after it, so the game sees the run trigger alone and never reads L+Y (a lobbed through). The run starts before the ball is played, so the teammate is moving into space when it arrives. VERIFY by testing that a teammate runs forward and the through ball is played to them (a long ground pass, not a lob). */
-    private void fcThroughRun(int s, int ctl) {
-        if (fcL < 0 || fcR < 0 || ctl < 0) return;
+    /** THROUGH swiped right: the forward run ONLY — a clean 150 ms L tap, then nothing. No pass is played automatically: the user decides after the run starts, pressing THROUGH himself (tap = through ball) or PASS or any other button if he wants to play the pass, or playing nothing at all. VERIFY by testing that a teammate runs forward and NO pass is played automatically. */
+    private void fcThroughRun(int s) {
+        if (fcL < 0) return;
         fcRelease(s);
         fcPlay(new int[][] {
             {0, 0, MotionEvent.ACTION_DOWN, fcL, 0, 0},          // L tap: trigger a forward run (150 ms, a clean tap)
             {FC_RUN_TAP_MS, 0, MotionEvent.ACTION_UP, fcL, 0, 0},
-            {FC_RUN_GAP_MS, 0, MotionEvent.ACTION_DOWN, fcR, 0, 0},   // 80 ms gap: the game sees the L tap alone, never L+Y
-            {0, 1, MotionEvent.ACTION_DOWN, ctl, 0, 0},          // R held, then Y: the precision through
-            {FC_SEQ_HOLD_MS, 1, MotionEvent.ACTION_UP, ctl, 0, 0},
-            {0, 0, MotionEvent.ACTION_UP, fcR, 0, 0},
-        }, 2);
+        }, 1);
     }
 
     /** SWITCH swiped: the right stick flicks that way (the real pointer lets go of L first, so the flick alone switches) */
