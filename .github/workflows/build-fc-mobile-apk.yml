@@ -76,7 +76,19 @@ jobs:
       - name: Build the FC 27 APK (FC 27 only, beside the original app)
         working-directory: android/app
         run: |
-          ./gradlew -PnxPackStage="$GITHUB_WORKSPACE/stage-work/stage" -PnxGames=0100C49025D3E000 -PnxApp=fifa apk
+          # Maven Central rate-limits dependency downloads (HTTP 429) often
+          # enough to fail Gradle configuration before any compilation starts
+          # (run #6 failed exactly this way on kotlin-stdlib 2.2.0). The
+          # failure is transient, so retry the build a few times before
+          # giving up.
+          for attempt in 1 2 3; do
+            if ./gradlew -PnxPackStage="$GITHUB_WORKSPACE/stage-work/stage" -PnxGames=0100C49025D3E000 -PnxApp=fifa apk; then
+              break
+            fi
+            echo "Gradle attempt $attempt failed; retrying in 120s..."
+            [ "$attempt" = 3 ] && exit 1
+            sleep 120
+          done
           ls -l out/
 
       - name: Upload the APK
