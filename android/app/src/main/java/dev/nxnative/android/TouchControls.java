@@ -422,7 +422,7 @@ final class TouchControls extends View {
     /** The FC Mobile overlay for FC 27: the left stick and a right cluster of big buttons (attack or defense, same places), a pause (+) button at the
      *  top centre and a tactics D-pad below the left stick, plus the hidden helpers the scripted gestures press (R, L, X, Y, a second B, the right
      *  stick) far off the view. The quick L / R buttons sit at the top centre left of the show / hide button, but only while the trigger has shown
-     *  them (fcLrShown). A purple DIVE button sits above the top-right button, in both sets, for penalties: a swipe flicks the right stick that way
+     *  them (fcLrShown). A purple DIVE button sits above the top-right button, in the defense set only (it is not in the attack set), for penalties: a swipe flicks the right stick that way
      *  (a dive), a tap stays central. A pink DRIBBLE button sits two spacings left of SHOOT on the stick's row, in both sets: hold it (R) and move
      *  with the left stick for controlled-sprint dribbling, a plain hold with no swipe. Positions follow the FC Mobile screenshots: the
      *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
@@ -435,7 +435,7 @@ final class TouchControls extends View {
      *  carries the user's drag offset from the layout editor, kept per screen shape. */
     private void layoutFc(int w, int h, float d, float m, float y0, float bh, float bar) {
         float u = unit();
-        float rStick = 72 * d, rBig = 62 * d * fcScale, rMed = 48 * d * fcScale, rShoot = rBig * 1.08f;   // SHOOT is the biggest button in the cluster (FC Mobile: the top-right button is the largest), a little larger than the big sprint button; 1.08 (not more) so it stays clear of DIVE above it, which is clamped to the top edge on a short screen; the stick base is bigger (72, was 60) so the transparent knob has room to move freely in all directions
+        float rStick = 72 * d, rBig = 62 * d * fcScale, rMed = 48 * d * fcScale, rShoot = rBig * 1.08f;   // SHOOT is the biggest button in the cluster (FC Mobile: the top-right button is the largest), a little larger than the big sprint button; 1.08 (not more) so it stays clear of POWER above it in attack and of DIVE above it in defense, both clamped to the top edge on a short screen; the stick base is bigger (72, was 60) so the transparent knob has room to move freely in all directions
         float lx = Math.max(m + rStick, bar / 2), ly = Math.max(y0 + bh * 0.45f, y0 + m + rStick);
         fcLs = add(STICK, 0, 0, SHAPE_ROUND, lx, ly, rStick, "");
         fcPlace(fcLs, FC_LS, w, h, u);
@@ -471,21 +471,24 @@ final class TouchControls extends View {
             fcStyle(low, FC_C_TEAL, "\u2190 \u2192 \u2191 \u2193");  // SWITCH: flick toward that player
             fcStyle(big, FC_C_AMBER, "\u2192");                     // SPRINT & TACKLE: standing tackle right
         }
-        // The goalkeeper dive button, above the top-right button (SHOOT / SLIDE): in both sets, for penalties — a swipe flicks the right stick that way (a dive), a tap stays central (it sends no Switch button)
-        int dive = add(BUTTON, 0, 0, SHAPE_ROUND, ax, ay - 2.6f * rMed, rMed, "DIVE");
-        fcPlace(dive, FC_DIVE, w, h, u);
-        fcStyle(dive, FC_C_PURPLE, "\u2190 \u2192 \u2191 \u2193");   // DIVE: a dive in the swipe's direction
-        // The separate FINESSE and POWER buttons (attack only, SMALL: 0.70x the main-button radius, so they read as secondary buttons, not main ones — the user asked for them smaller than the preview). Both sit up-left of SHOOT, near it but clear of it and of each other: POWER left of DIVE on DIVE's row, FINESSE below POWER above-left of SHOOT. The preview's spot below SHOOT would overlap SPRINT on a short screen (the SHOOT row and the SPRINT row are only ~2 radii apart), so they sit in the open space above the cluster instead — still near SHOOT, and the editor lets the user drag them. Plain holds, no swipe, no arrows: FINESSE holds R on its own mask and presses A on SHOOT (a direct finesse shot), POWER holds L+R on its own mask and presses A on SHOOT (a direct Power Shot, no 800 ms ring wait — the ring did not produce a Power Shot in the user's test). Attack only: both are shooting actions.
+        // The goalkeeper dive button, above the top-right button (SLIDE): DEFENSE ONLY — in attack it is not drawn, not touchable, and sends nothing (the user asked for it out of the attack set). In defense it stays exactly where it was, above SLIDE, for penalties — a swipe flicks the right stick that way (a dive), a tap stays central (it sends no Switch button)
+        if (!fcAttack) {
+            int dive = add(BUTTON, 0, 0, SHAPE_ROUND, ax, ay - 2.6f * rMed, rMed, "DIVE");
+            fcPlace(dive, FC_DIVE, w, h, u);
+            fcStyle(dive, FC_C_PURPLE, "\u2190 \u2192 \u2191 \u2193");   // DIVE: a dive in the swipe's direction
+        }
+        // The separate FINESSE and POWER buttons (attack only, SMALL: 0.70x the main-button radius, so they read as secondary buttons, not main ones). Both sit tight against SHOOT, as part of the SHOOT group — the user said the v9 spots (up-left, 0.38 and 1.58 radii clear of SHOOT) were too far. POWER is directly above SHOOT, in the space DIVE vacated (DIVE is defense-only now); FINESSE is up-left of SHOOT on the 45-degree diagonal. Both are 0.20 radii clear of SHOOT's edge (centre distance rShoot + rSmall + 0.20 rMed). The spot directly left of SHOOT on its row would overlap THROUGH (THROUGH sits at ax - 2.6, ay + 1.1 radii, and a button there is only 1.14 radii from its centre against 1.70 radii of combined radius), so FINESSE takes the closest clean diagonal instead — 1.19 radii clear of THROUGH, 0.36 clear of POWER. Plain holds, no swipe, no arrows: FINESSE holds R on its own mask and presses A on SHOOT (a direct finesse shot), POWER holds L+R on its own mask and presses A on SHOOT (a direct Power Shot, no 800 ms ring wait — the ring did not produce a Power Shot in the user's test). Attack only: both are shooting actions. The editor lets the user drag them.
         if (fcAttack) {
             float rSmall = 0.70f * rMed;   // small, clearly smaller than the main buttons (rMed)
-            int power = add(BUTTON, L | R, 0, SHAPE_ROUND, ax - 2.6f * rMed, ay - 2.6f * rMed, rSmall, "POWER");
+            float dClose = rShoot + rSmall + 0.20f * rMed;   // centre distance for a 0.20-radii edge gap to SHOOT
+            int power = add(BUTTON, L | R, 0, SHAPE_ROUND, ax, ay - dClose, rSmall, "POWER");
             fcPlace(power, FC_POWER, w, h, u);
             fcStyle(power, FC_C_AMBER, "");   // POWER: L+R+A, no swipe, no arrows
-            int fin = add(BUTTON, R, 0, SHAPE_ROUND, ax - 2.3f * rMed, ay - 0.9f * rMed, rSmall, "FINESSE");
+            int fin = add(BUTTON, R, 0, SHAPE_ROUND, ax - dClose * 0.7071f, ay - dClose * 0.7071f, rSmall, "FINESSE");
             fcPlace(fin, FC_FINESSE, w, h, u);
             fcStyle(fin, FC_C_GREEN, "");   // FINESSE: R+A, no swipe, no arrows
         }
-        // The dribble button (hold R + left stick): in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, DIVE 5.8, and the stick and the tactics D-pad are far to the left. It is a plain hold (no swipe, no arrows), draggable in the editor (role FC_DRIBBLE). It holds R only, standalone, for controlled-sprint dribbling with the left stick — it does NOT shoot and it does NOT finesse (the finesse shot is SHOOT swiped down, R+A). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants.
+        // The dribble button (hold R + left stick): in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, DIVE 5.8 in defense (DIVE is defense-only now), and the stick and the tactics D-pad are far to the left. It is a plain hold (no swipe, no arrows), draggable in the editor (role FC_DRIBBLE). It holds R only, standalone, for controlled-sprint dribbling with the left stick — it does NOT shoot and it does NOT finesse (the finesse shot is SHOOT swiped down, R+A). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants.
         int drib = add(BUTTON, R, 0, SHAPE_ROUND, ax - 5.2f * rMed, ay, rMed, "DRIBBLE");
         fcPlace(drib, FC_DRIBBLE, w, h, u);
         fcStyle(drib, FC_C_PINK, "");   // DRIBBLE: hold R, no swipe, no arrows
