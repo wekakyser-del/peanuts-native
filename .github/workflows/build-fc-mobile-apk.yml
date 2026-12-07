@@ -40,6 +40,13 @@ jobs:
 
       - name: Set up the Android SDK
         uses: android-actions/setup-android@v3   # 9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          # The action's default package list is "tools platform-tools", but
+          # Google removed the obsolete 'tools' package from the SDK repository,
+          # so the default fails this step. Install platform-tools only;
+          # cmdline-tools comes with the base setup, and the next step installs
+          # the NDK / platform / build-tools itself via sdkmanager.
+          packages: platform-tools
 
       - name: Install the NDK and platform the build needs
         run: |
