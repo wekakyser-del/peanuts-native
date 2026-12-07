@@ -50,7 +50,7 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
-    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the dribble button, hold R); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_DRIBBLE (size 10)
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_TOGGLE = 10, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the dribble button, hold R, the ATK / DEF toggle); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_TOGGLE (size 11)
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
     private static final int FC_POWER_MS = 800;   // the SHOOT hold that arms the power shot (the charge ring fills over this long)
@@ -116,8 +116,9 @@ final class TouchControls extends View {
     private boolean fcMobile;   // this game is FC 27: the FC Mobile overlay instead of the 6-group one
     private boolean fcAttack = true;   // the set showing now (kept per title)
     private boolean fcOn = true;   // the FC Mobile overlay is on (the panel's "FC Mobile buttons" switch); off: the standard 6-group layout, for menus
-    private final float[] fdx = new float[10], fdy = new float[10];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size 10 for roles FC_LS..FC_DRIBBLE (the v2 code had size 8 with FC_DIVE = 8, so fcPlace(dive, FC_DIVE, …) read fdx[8] out of bounds — fixed here)
+    private final float[] fdx = new float[11], fdy = new float[11];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size 11 for roles FC_LS..FC_TOGGLE (the v2 code had size 8 with FC_DIVE = 8, so fcPlace(dive, FC_DIVE, …) read fdx[8] out of bounds — fixed here)
     private int fcDragCtl = -1;   // the FC control the editor is dragging, -1 none
+    private boolean fcDragToggle = false;   // the editor is dragging the ATK / DEF toggle (it is not a control, so it has its own drag flag, not fcDragCtl)
     private final boolean[] fcHidden = new boolean[MAX];   // a control no real touch reaches (a helper the gestures press)
     private final int[] fcRole = new int[MAX];   // FC_LS / FC_A / FC_MID / FC_LOW / FC_BIG, FC_NONE for a helper
     private final int[] fcColor = new int[MAX];   // an FC action button's fill color (0 = the standard black fill); set in layoutFc()
@@ -342,7 +343,7 @@ final class TouchControls extends View {
                 }
         groups(w, h, u);
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
-        if (fcMobile && fcOn) { fcTr = 21 * u; fcTx = w / 2f; fcTy = h - m - fcTr; }   // the set toggle, bottom centre (it was top centre, but the emulator's own buttons cover it there so the user cannot tap or drag it): 50 % bigger than before (14u → 21u) so a swipe on it is easy to land; the open space between the stick and the cluster, clear of both and of the tactics D-pad
+        if (fcMobile && fcOn) { fcTr = 21 * u; fcTx = w / 2f + fdx[FC_TOGGLE] * u; fcTy = h - m - fcTr + fdy[FC_TOGGLE] * u; fcTx = Math.max(fcTr, Math.min(w - fcTr, fcTx)); fcTy = Math.max(fcTr, Math.min(h - fcTr, fcTy)); }   // the set toggle, bottom centre by default (it was top centre, but the emulator's own buttons cover it there so the user cannot tap or drag it): 50 % bigger than before (14u → 21u) so a swipe on it is easy to land; the open space between the stick and the cluster, clear of both and of the tactics D-pad; the editor can drag it (fdx/fdy[FC_TOGGLE]), so its place is the default plus the user's drag offset, clamped inside the view
         if (fcMobile && fcOn) { fcQTr = 14 * u; fcQTx = tx - 110 * u; fcQTy = ty; }   // the L / R trigger, left of the show / hide button (the quick buttons flank it)
         // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
         float[] f = new float[n * 6];
@@ -502,7 +503,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        for (int k = 0; k < 10; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
+        for (int k = 0; k < 11; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -515,7 +516,7 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
-        for (int k = 0; k < 10; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_DRIBBLE)
+        for (int k = 0; k < 11; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_TOGGLE)
             String[] w = prefs().getString("fc" + k + "@" + prof, "0 0").split(" ");
             try { fdx[k] = Float.parseFloat(w[0]); fdy[k] = Float.parseFloat(w[1]); }
             catch (RuntimeException e) { fdx[k] = 0; fdy[k] = 0; }
@@ -525,7 +526,7 @@ final class TouchControls extends View {
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        for (int k = 0; k < 10; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
+        for (int k = 0; k < 11; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -557,7 +558,7 @@ final class TouchControls extends View {
     }
 
     private void endEditLayout() {
-        editing = false; dragG = -1; dragId = -1; pinchId = -1; fcDragCtl = -1;
+        editing = false; dragG = -1; dragId = -1; pinchId = -1; fcDragCtl = -1; fcDragToggle = false;
         saveLayout(); relayout();
         if (onEditEnd != null) onEditEnd.run();
     }
@@ -594,6 +595,7 @@ final class TouchControls extends View {
             case MotionEvent.ACTION_DOWN: {
                 for (int k = 0; k < tool.length; k++) if (tool[k] != null && tool[k].contains(x, y)) { toolTap(k); return true; }
                 if (fcMobile) {   // an FC button drags on its own (it belongs to no group: the group drag below cannot take it)
+                    if (fcOn && onFcToggle(x, y)) { fcDragToggle = true; dragId = id; lastX = x; lastY = y; invalidate(); return true; }   // the ATK / DEF toggle drags like the other FC buttons (its offset is fdx/fdy[FC_TOGGLE]); the gameplay flip does not run in the editor
                     int fc = fcHit(x, y);
                     if (fc >= 0 && fcRole[fc] == FC_LR) return true;   // the quick L / R buttons stay fixed: the touch does nothing in the editor
                     if (fc >= 0 && fcRole[fc] != FC_NONE) { fcDragCtl = fc; dragId = id; lastX = x; lastY = y; invalidate(); return true; }
@@ -615,6 +617,17 @@ final class TouchControls extends View {
                 }
                 return true;
             case MotionEvent.ACTION_MOVE: {
+                if (fcDragToggle) {   // the toggle dragged: its offset follows the finger, clamped so it stays inside the view
+                    int j = e.findPointerIndex(dragId);
+                    if (j < 0) return true;
+                    float mx = e.getX(j), my = e.getY(j), u = unit();
+                    float nx = Math.max(fcTr, Math.min(getWidth() - fcTr, fcTx + (mx - lastX)));
+                    float ny = Math.max(fcTr, Math.min(getHeight() - fcTr, fcTy + (my - lastY)));
+                    fdx[FC_TOGGLE] += (nx - fcTx) / u; fdy[FC_TOGGLE] += (ny - fcTy) / u;
+                    lastX = mx; lastY = my;
+                    relayout();
+                    return true;
+                }
                 if (fcDragCtl >= 0) {   // an FC button dragged: its offset follows the finger, clamped so the button stays inside the view
                     int j = e.findPointerIndex(dragId);
                     if (j < 0) return true;
@@ -646,12 +659,12 @@ final class TouchControls extends View {
             }
             case MotionEvent.ACTION_POINTER_UP:
                 if (id == pinchId) pinchId = -1;
-                else if (id == dragId) { dragG = -1; dragId = -1; pinchId = -1; if (fcDragCtl >= 0) { fcDragCtl = -1; saveLayout(); } }
+                else if (id == dragId) { dragG = -1; dragId = -1; pinchId = -1; if (fcDragCtl >= 0) { fcDragCtl = -1; saveLayout(); } if (fcDragToggle) { fcDragToggle = false; saveLayout(); } }
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (dragG == GROUPS) { placeX = snapEnd(placeX); placeY = snapEnd(placeY); relayout(); }
-                dragG = -1; dragId = -1; pinchId = -1; fcDragCtl = -1;
+                dragG = -1; dragId = -1; pinchId = -1; fcDragCtl = -1; fcDragToggle = false;
                 saveLayout(); invalidate();
                 return true;
             default:
@@ -1109,7 +1122,7 @@ final class TouchControls extends View {
         if (!available || !visible() && !editing) return;
         float dp = getResources().getDisplayMetrics().density;
         line.setStrokeWidth(Math.max(1.5f, 1.6f * dp));
-        if (editing) { drawControls(c); drawEditor(c, dp); return; }
+        if (editing) { drawControls(c); if (fcMobile && fcOn) drawFcToggle(c); drawEditor(c, dp); return; }   // the toggle is drawn in the editor too, so the user can see and drag it
         // The show / hide button (when it is on): a small pad outline, mostly transparent over the game, fainter still while the controls are hidden
         boolean on = active();
         if (button) {
@@ -1316,7 +1329,8 @@ final class TouchControls extends View {
         }
         text.setTextSize(13 * u);
         text.setColor(Color.argb(230, 255, 255, 255));
-        String hint = fcDragCtl >= 0 ? (label[fcDragCtl].isEmpty() ? "Left stick" : label[fcDragCtl].replace("\n", " ")) + ": drag to move"
+        String hint = fcDragToggle ? "ATK/DEF toggle: drag to move"
+                : fcDragCtl >= 0 ? (label[fcDragCtl].isEmpty() ? "Left stick" : label[fcDragCtl].replace("\n", " ")) + ": drag to move"
                 : dragG >= 0 && dragG < GROUPS ? GROUP_NAME[dragG] + ": drag to move, a second finger to resize (" + Math.round(gsc[dragG] * 100) + " %)"
                 : dragG == GROUPS ? "picture: drag into the black bars" : "Drag a control or the picture; pinch a control to resize it";
         c.drawText(hint, w / 2f, y + bh + 22 * u, text);
