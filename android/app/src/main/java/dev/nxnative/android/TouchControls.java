@@ -31,6 +31,12 @@ import java.util.Arrays;
  * The "On-screen controls" setting (Settings, the in-game panel; for every game): Auto (the default) draws nothing while a gamepad is connected, not even the show /
  * hide button or the panel's handle (Back or the gamepad's Home button opens the panel), and everything comes back when the last one goes; On keeps them with a gamepad
  * too; Off never draws them, and every touch is the game's touchscreen.
+ * FC Mobile buttons (EA SPORTS FC 27 only, title 0100C49025D3E000): a minimal set of big thumb buttons in the shape of FC Mobile's, two sets (attack /
+ * defense) at the same positions, flipped by a small ATK / DEF toggle at the top centre. Their size is the panel's "FC button size" (70..130 %,
+ * 100 % the screenshots' size), and the layout editor drags each one on its own (kept per screen shape). The host only ever sees plain controls:
+ * the visible buttons plus hidden helpers (R, L, X, Y, a second B, the right stick) that the scripted gestures press. A swipe or double-tap on a
+ * button is read here, in the overlay, and replayed as synthetic touches at the controls' centres (Native.touch with ids the host has never seen: real Android ids are small).
+ * The game enforces what a player can do (skill stars, the shot's power); the overlay only presses the buttons.
  */
 final class TouchControls extends View {
     // DM_BTN_* (dm/host/dm_input.h, nn::hid::NpadButton order)
@@ -38,6 +44,17 @@ final class TouchControls extends View {
             PLUS = 1 << 10, MINUS = 1 << 11, LEFT = 1 << 12, UP = 1 << 13, RIGHT = 1 << 14, DOWN = 1 << 15;
     private static final int BUTTON = 0, STICK = 1, DPAD = 2, MAX = 24;   // input_map.h NXT_*, NXT_MAX
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
+    private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
+    static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_NONE = -1;   // a control's role in the FC layout
+    private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
+    private static final int FC_TAP_MAX_MS = 350;    // a tap ends this soon after it starts
+    private static final int FC_DOUBLE_MS = 250;     // the second tap of a double-tap lands within this of the first tap's end (PASS and THROUGH pay this delay on every single tap: the first tap cannot go out until the window closes)
+    private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
+    private static final int FC_DOUBLE_HOLD_MS = 70; // how briefly a double-tap holds its button (a short, slightly elevated pass, not a lob)
+    private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (finesse, chip, driven pass, lob) holds
+    private static final int FC_FLICK_MS = 90;       // a scripted stick flick's travel time
+    private static final int FC_GK_MAX_MS = 2000;    // the goalkeeper rush holds Y at most this long (the finger's lift ends it sooner)
 
     private final boolean input;   // the host takes touches (nxhost_input_touch)
     private SharedPreferences prefs() { return Prefs.open(getContext(), "touch_controls"); }   // read again when the other process wrote it (Prefs.open)
@@ -46,6 +63,7 @@ final class TouchControls extends View {
     private boolean button = true;   // the show / hide button is there (toggleButton): without it the controls are never hidden by it
     private int mode = MODE_AUTO;   // the "On-screen controls" setting (setMode)
     private float opacity, scale;
+    private float fcScale;   // the FC buttons' size, 70..130 % (the panel's "FC button size"; 100 % is the size in the FC Mobile screenshots)
     private boolean haptics;
 
     // The layout in pixels, as the host has it
@@ -90,6 +108,40 @@ final class TouchControls extends View {
     private int toggleId = -1;
     private boolean toggleLong;
     private final Runnable longPress = () -> { toggleLong = true; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); settings(); };
+    // ---- FC Mobile buttons (EA SPORTS FC 27 only) ----
+    private boolean fcMobile;   // this game is FC 27: the FC Mobile overlay instead of the 6-group one
+    private boolean fcAttack = true;   // the set showing now (kept per title)
+    private final float[] fdx = new float[5], fdy = new float[5];   // an FC button's drag offset, layout units, kept per screen shape (the editor)
+    private int fcDragCtl = -1;   // the FC control the editor is dragging, -1 none
+    private final boolean[] fcHidden = new boolean[MAX];   // a control no real touch reaches (a helper the gestures press)
+    private final int[] fcRole = new int[MAX];   // FC_LS / FC_A / FC_MID / FC_LOW / FC_BIG, FC_NONE for a helper
+    private int fcLs = -1, fcR = -1, fcL = -1, fcX = -1, fcY = -1, fcB = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers
+    private float fcTx, fcTy, fcTr;   // the attack / defense toggle
+    private int fcToggleId = -1;
+    // One entry per real pointer the FC overlay tracks (at most 10 fingers)
+    private final int[] fcPid = new int[10];
+    private final int[] fcCtl = new int[10];
+    private final float[] fcX0 = new float[10], fcY0 = new float[10], fcLX = new float[10], fcLY = new float[10];
+    private final long[] fcT0 = new long[10];
+    private final boolean[] fcSent = new boolean[10], fcFired = new boolean[10], fcReleased = new boolean[10];
+    private int fcPendCtl = -1;   // the control whose single tap waits out the double-tap window (PASS / THROUGH)
+    private long fcPendUp;
+    private final Runnable fcPendRun = () -> {   // the window closed with no second tap: the single tap goes out now
+        int ctl = fcPendCtl;
+        fcPendCtl = -1;
+        if (ctl < 0 || !fcMobile) return;
+        fcPlay(new int[][] {
+            {0, 0, MotionEvent.ACTION_DOWN, ctl, 0, 0},
+            {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, ctl, 0, 0},
+        }, 1);
+        poll();
+    };
+    private int fcSeq = 0;   // a scripted sequence's generation: a newer one, a cancel or a set flip stops the chain
+    private final boolean[] fcSyn = new boolean[8];   // synthetic pointer ids 100..107 in use
+    private int fcGkOwner = -1;   // the tracked-pointer slot holding 2ND DEF while the keeper is out
+    private int fcGkSyn = -1;     // the synthetic pointer slot holding Y for the goalkeeper rush, -1 none
+    private final Runnable fcGkCap = () -> fcGkEnd();
+    private final java.util.Random fcRnd = new java.util.Random();
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -100,12 +152,14 @@ final class TouchControls extends View {
         this.input = input;
         opacity = prefs().getFloat("opacity", 0.6f);
         scale = prefs().getFloat("scale", 1f);
+        fcScale = prefs().getFloat("fc_scale", 1f);
         haptics = prefs().getBoolean("haptics", true);
         shown = prefs().getBoolean("shown", true);
         line.setStyle(Paint.Style.STROKE);
         text.setTextAlign(Paint.Align.CENTER);
         text.setFakeBoldText(true);
         setHapticFeedbackEnabled(true);
+        Arrays.fill(fcPid, -1); Arrays.fill(fcCtl, -1);
     }
 
 
@@ -116,6 +170,29 @@ final class TouchControls extends View {
         Native.note("on-screen controls " + (active() ? "shown" : "hidden") + (connected ? ": a gamepad is connected" : ": no gamepad"));
         tell();
         apply();
+    }
+
+    /** FC 27 (title 0100C49025D3E000) gets the FC Mobile overlay instead of the 6-group one (GameActivity: right after the controls are made, before the first layout).
+     *  A title-ID check in code, not a per-game profile value: the upstream preference is per-game values in dm/games/<id>/, and a general per-game
+     *  layout setting would be the shape to take upstream — this fork keeps the one-game check to stay minimal. */
+    void setFcMobile(boolean on) {
+        if (fcMobile == on) return;
+        fcMobile = on;
+        fcAttack = prefs().getBoolean("fc_attack@" + FC_TITLE_ID, true);
+        fcResetGestures();
+        if (getWidth() > 0 && getHeight() > 0) relayout();
+        Native.note("on-screen controls: FC Mobile buttons " + (on ? "on (FC 27)" : "off"));
+    }
+
+    /** A set flip, a cancel or the mode going off stops every gesture in flight: the pending single tap, the goalkeeper rush, the scripted sequences */
+    private void fcResetGestures() {
+        removeCallbacks(fcPendRun);
+        fcPendCtl = -1;
+        fcGkEnd();
+        fcSeq++;
+        Arrays.fill(fcPid, -1); Arrays.fill(fcCtl, -1);
+        Arrays.fill(fcSent, false); Arrays.fill(fcFired, false); Arrays.fill(fcReleased, false);
+        Arrays.fill(fcSyn, false);
     }
 
     private boolean active() { return visible() && (shown || !button) && (mode == MODE_ON || !gamepad); }
@@ -201,35 +278,40 @@ final class TouchControls extends View {
         float bar = picX * w;   // the width of each letterbox bar
         float rStick = 60 * d, rRight = 54 * d, rPad = 50 * d, rFace = 25 * d, rSh = 25 * d, rSmall = 17 * d, rClick = 17 * d, off = 1.65f * rFace;
         n = 0;
-        // Shoulders in the band's top corners, ZL / ZR outside, L / R inside, minus / plus next to them
-        float shY = y0 + m + 0.7f * rSh;
-        add(BUTTON, ZL, 0, SHAPE_SHOULDER, m + rSh, shY, rSh, "ZL");
-        add(BUTTON, L, 0, SHAPE_SHOULDER, m + 3 * rSh + 10 * d, shY, rSh, "L");
-        add(BUTTON, ZR, 0, SHAPE_SHOULDER, w - m - rSh, shY, rSh, "ZR");
-        add(BUTTON, R, 0, SHAPE_SHOULDER, w - m - 3 * rSh - 10 * d, shY, rSh, "R");
-        add(BUTTON, MINUS, 0, SHAPE_ROUND, m + 4 * rSh + 22 * d + rSmall, shY, rSmall, "−");
-        add(BUTTON, PLUS, 0, SHAPE_ROUND, w - m - 4 * rSh - 22 * d - rSmall, shY, rSmall, "+");
-        // Left: the stick high, the D-pad low, centred in the bar when it is wide enough
-        float top = shY + rSh + 10 * d;
-        float lx = Math.max(m + rStick, bar / 2), ly = Math.max(y0 + bh * 0.45f, top + rStick);
-        int ls = add(STICK, 0, 0, SHAPE_ROUND, lx, ly, rStick, "");
-        add(DPAD, UP | DOWN | LEFT | RIGHT, 0, SHAPE_ROUND, Math.max(m + rPad, bar / 2), h - m - rPad, rPad, "");
-        float diag = (rStick + rClick + 6 * d) * 0.7071f;
-        add(BUTTON, LS, 0, SHAPE_ROUND, lx + diag, ly + diag, rClick, "L3");
-        // Right: the face buttons high (A right, B bottom, X top, Y left, as on a Switch), the right stick low
-        float fx = Math.min(w - m - rFace - off, w - bar / 2), fy = ly;
-        add(BUTTON, A, 0, SHAPE_ROUND, fx + off, fy, rFace, "A");
-        add(BUTTON, B, 0, SHAPE_ROUND, fx, fy + off, rFace, "B");
-        add(BUTTON, X, 0, SHAPE_ROUND, fx, fy - off, rFace, "X");
-        add(BUTTON, Y, 0, SHAPE_ROUND, fx - off, fy, rFace, "Y");
-        float rx = Math.min(w - m - rRight, w - bar / 2), ry = h - m - rRight;
-        add(STICK, 0, 1, SHAPE_ROUND, rx, ry, rRight, "");
-        float diagR = (rRight + rClick + 6 * d) * 0.7071f;
-        add(BUTTON, RS, 0, SHAPE_ROUND, rx - diagR, ry - diagR, rClick, "R3");
+        Arrays.fill(fcRole, FC_NONE); Arrays.fill(fcHidden, false);
+        if (fcMobile) layoutFc(w, h, d, m, y0, bh, bar);
+        else {
+            // Shoulders in the band's top corners, ZL / ZR outside, L / R inside, minus / plus next to them
+            float shY = y0 + m + 0.7f * rSh;
+            add(BUTTON, ZL, 0, SHAPE_SHOULDER, m + rSh, shY, rSh, "ZL");
+            add(BUTTON, L, 0, SHAPE_SHOULDER, m + 3 * rSh + 10 * d, shY, rSh, "L");
+            add(BUTTON, ZR, 0, SHAPE_SHOULDER, w - m - rSh, shY, rSh, "ZR");
+            add(BUTTON, R, 0, SHAPE_SHOULDER, w - m - 3 * rSh - 10 * d, shY, rSh, "R");
+            add(BUTTON, MINUS, 0, SHAPE_ROUND, m + 4 * rSh + 22 * d + rSmall, shY, rSmall, "−");
+            add(BUTTON, PLUS, 0, SHAPE_ROUND, w - m - 4 * rSh - 22 * d - rSmall, shY, rSmall, "+");
+            // Left: the stick high, the D-pad low, centred in the bar when it is wide enough
+            float top = shY + rSh + 10 * d;
+            float lx = Math.max(m + rStick, bar / 2), ly = Math.max(y0 + bh * 0.45f, top + rStick);
+            int ls = add(STICK, 0, 0, SHAPE_ROUND, lx, ly, rStick, "");
+            add(DPAD, UP | DOWN | LEFT | RIGHT, 0, SHAPE_ROUND, Math.max(m + rPad, bar / 2), h - m - rPad, rPad, "");
+            float diag = (rStick + rClick + 6 * d) * 0.7071f;
+            add(BUTTON, LS, 0, SHAPE_ROUND, lx + diag, ly + diag, rClick, "L3");
+            // Right: the face buttons high (A right, B bottom, X top, Y left, as on a Switch), the right stick low
+            float fx = Math.min(w - m - rFace - off, w - bar / 2), fy = ly;
+            add(BUTTON, A, 0, SHAPE_ROUND, fx + off, fy, rFace, "A");
+            add(BUTTON, B, 0, SHAPE_ROUND, fx, fy + off, rFace, "B");
+            add(BUTTON, X, 0, SHAPE_ROUND, fx, fy - off, rFace, "X");
+            add(BUTTON, Y, 0, SHAPE_ROUND, fx - off, fy, rFace, "Y");
+            float rx = Math.min(w - m - rRight, w - bar / 2), ry = h - m - rRight;
+            add(STICK, 0, 1, SHAPE_ROUND, rx, ry, rRight, "");
+            float diagR = (rRight + rClick + 6 * d) * 0.7071f;
+            add(BUTTON, RS, 0, SHAPE_ROUND, rx - diagR, ry - diagR, rClick, "R3");
+        }
         // Push apart what still overlaps (a large size on a small screen): the later control moves towards the middle
         for (int pass = 0; pass < 4; pass++)
             for (int j = 0; j < n; j++)
                 for (int i = 0; i < j; i++) {
+                    if (fcHidden[i] || fcHidden[j]) continue;   // the helpers sit far off the view, apart from each other
                     float dx = cx[j] - cx[i], dy = cy[j] - cy[i], need = r[i] + r[j] + 2 * d;
                     if (dx * dx + dy * dy >= need * need) continue;
                     float move = (float) Math.sqrt(Math.max(0, need * need - dy * dy)) - Math.abs(dx);
@@ -237,6 +319,7 @@ final class TouchControls extends View {
                 }
         groups(w, h, u);
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
+        if (fcMobile) { fcTr = 14 * u; fcTx = tx + 5 * tr + fcTr; fcTy = ty; }   // the set toggle, right of the show / hide button
         // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
         float[] f = new float[n * 6];
         for (int i = 0; i < n; i++) {
@@ -253,8 +336,62 @@ final class TouchControls extends View {
         apply();
     }
 
+    /** The FC Mobile overlay for FC 27: the left stick and a right cluster of big buttons (attack or defense, same places), plus the hidden helpers
+     *  the scripted gestures press (R, L, X, Y, a second B, the right stick) far off the view. Positions follow the FC Mobile screenshots: the
+     *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
+     *  button sizes are thumb-sized (48-62 layout units, against 25 for a standard face button), scaled by the panel's FC button size (70..130 %,
+     *  100 % the screenshots' size); the layout unit is 1/135 inch, so they keep their physical size whatever the display. Each button also
+     *  carries the user's drag offset from the layout editor, kept per screen shape. */
+    private void layoutFc(int w, int h, float d, float m, float y0, float bh, float bar) {
+        float u = unit();
+        float rStick = 60 * d, rBig = 62 * d * fcScale, rMed = 48 * d * fcScale;
+        float lx = Math.max(m + rStick, bar / 2), ly = Math.max(y0 + bh * 0.45f, y0 + m + rStick);
+        fcLs = add(STICK, 0, 0, SHAPE_ROUND, lx, ly, rStick, "");
+        fcPlace(fcLs, FC_LS, w, h, u);
+        float bx = w - m - rBig, by = h - m - rBig;               // the big sprint button, bottom right
+        float ax = w - m - rMed, ay = ly;                        // the top-right button, on the stick's row
+        float mx = ax - 2.6f * rMed, my = ly + 1.1f * rMed;      // the middle button, left and below it
+        float px = mx - 0.4f * rMed, py = h - m - rBig;          // the low button, on the sprint button's row
+        int a, mid, low, big;
+        if (fcAttack) {
+            a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rMed, "SHOOT");
+            mid = add(BUTTON, Y, 0, SHAPE_ROUND, mx, my, rMed, "THROUGH");
+            low = add(BUTTON, B, 0, SHAPE_ROUND, px, py, rBig, "PASS");
+            big = add(BUTTON, ZR, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT");
+        } else {
+            a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rMed, "SLIDE");
+            mid = add(BUTTON, R, 0, SHAPE_ROUND, mx, my, rMed, "2ND DEF");
+            low = add(BUTTON, L, 0, SHAPE_ROUND, px, py, rMed, "SWITCH");
+            big = add(BUTTON, ZR | B, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");
+        }
+        fcPlace(a, FC_A, w, h, u);
+        fcPlace(mid, FC_MID, w, h, u);
+        fcPlace(low, FC_LOW, w, h, u);
+        fcPlace(big, FC_BIG, w, h, u);
+        // The helpers, far off the view (their radius is a few pixels: no real touch reaches them, and only a synthetic touch at their exact centre drives them)
+        float hr = 0.005f * h, hx = -0.6f * w;
+        fcR = add(BUTTON, R, 0, SHAPE_ROUND, hx, -0.5f * h, hr, "");
+        fcL = add(BUTTON, L, 0, SHAPE_ROUND, hx - 0.1f * w, -0.5f * h, hr, "");
+        fcX = add(BUTTON, X, 0, SHAPE_ROUND, hx - 0.2f * w, -0.5f * h, hr, "");
+        fcY = add(BUTTON, Y, 0, SHAPE_ROUND, hx - 0.3f * w, -0.5f * h, hr, "");
+        fcB = add(BUTTON, B, 0, SHAPE_ROUND, hx - 0.4f * w, -0.5f * h, hr, "");
+        fcRs = add(STICK, 0, 1, SHAPE_ROUND, hx - 0.5f * w, -0.5f * h, hr, "");
+        for (int k : new int[] {fcR, fcL, fcX, fcY, fcB, fcRs}) if (k >= 0) fcHidden[k] = true;
+    }
+
+    /** An FC button's place, with the user's drag offset from the layout editor (layout units, kept per screen shape), kept inside the view */
+    private void fcPlace(int ctl, int role, int w, int h, float u) {
+        if (ctl < 0) return;
+        fcRole[ctl] = role;
+        cx[ctl] += fdx[role] * u; cy[ctl] += fdy[role] * u;
+        cx[ctl] = Math.max(r[ctl], Math.min(w - r[ctl], cx[ctl]));
+        cy[ctl] = Math.max(r[ctl], Math.min(h - r[ctl], cy[ctl]));
+    }
+
     // ---- The user's layout: groups moved and scaled, the picture placed, kept per screen shape ----
     private int groupOf(int i) {
+        if (fcMobile && fcRole[i] != FC_NONE) return -1;   // an FC button belongs to no group: the editor drags it on its own, and no other game's group move touches it
+        if (fcHidden[i]) return -1;   // a helper belongs to no group: the editor never moves it
         long b = buttons[i];
         if (kind[i] == STICK) return stick[i] == 0 ? 0 : 3;
         if (kind[i] == DPAD) return 1;
@@ -286,6 +423,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
+        for (int k = 0; k < 5; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -298,11 +436,17 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
+        for (int k = 0; k < 5; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_BIG)
+            String[] w = prefs().getString("fc" + k + "@" + prof, "0 0").split(" ");
+            try { fdx[k] = Float.parseFloat(w[0]); fdy[k] = Float.parseFloat(w[1]); }
+            catch (RuntimeException e) { fdx[k] = 0; fdy[k] = 0; }
+        }
     }
 
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
+        for (int k = 0; k < 5; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -334,13 +478,13 @@ final class TouchControls extends View {
     }
 
     private void endEditLayout() {
-        editing = false; dragG = -1; dragId = -1; pinchId = -1;
+        editing = false; dragG = -1; dragId = -1; pinchId = -1; fcDragCtl = -1;
         saveLayout(); relayout();
         if (onEditEnd != null) onEditEnd.run();
     }
 
     private void resetLayout() {
-        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); placeX = 0.5f; placeY = defY();
+        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); Arrays.fill(fdx, 0); Arrays.fill(fdy, 0); placeX = 0.5f; placeY = defY();
         relayout(); saveLayout();
     }
 
@@ -370,6 +514,10 @@ final class TouchControls extends View {
         switch (act) {
             case MotionEvent.ACTION_DOWN: {
                 for (int k = 0; k < tool.length; k++) if (tool[k] != null && tool[k].contains(x, y)) { toolTap(k); return true; }
+                if (fcMobile) {   // an FC button drags on its own (it belongs to no group: the group drag below cannot take it)
+                    int fc = fcHit(x, y);
+                    if (fc >= 0 && fcRole[fc] != FC_NONE) { fcDragCtl = fc; dragId = id; lastX = x; lastY = y; invalidate(); return true; }
+                }
                 dragG = -1;
                 float pad = 10 * unit();
                 for (int g = 0; g < GROUPS; g++)
@@ -387,6 +535,18 @@ final class TouchControls extends View {
                 }
                 return true;
             case MotionEvent.ACTION_MOVE: {
+                if (fcDragCtl >= 0) {   // an FC button dragged: its offset follows the finger, clamped so the button stays inside the view
+                    int j = e.findPointerIndex(dragId);
+                    if (j < 0) return true;
+                    float mx = e.getX(j), my = e.getY(j), u = unit();
+                    int role = fcRole[fcDragCtl], r = (int) this.r[fcDragCtl];
+                    float nx = Math.max(r, Math.min(getWidth() - r, cx[fcDragCtl] + (mx - lastX)));
+                    float ny = Math.max(r, Math.min(getHeight() - r, cy[fcDragCtl] + (my - lastY)));
+                    fdx[role] += (nx - cx[fcDragCtl]) / u; fdy[role] += (ny - cy[fcDragCtl]) / u;
+                    lastX = mx; lastY = my;
+                    relayout();
+                    return true;
+                }
                 int j = e.findPointerIndex(dragId);
                 if (dragG < 0 || j < 0) return true;
                 float mx = e.getX(j), my = e.getY(j), u = unit();
@@ -406,12 +566,12 @@ final class TouchControls extends View {
             }
             case MotionEvent.ACTION_POINTER_UP:
                 if (id == pinchId) pinchId = -1;
-                else if (id == dragId) { dragG = -1; dragId = -1; pinchId = -1; }
+                else if (id == dragId) { dragG = -1; dragId = -1; pinchId = -1; if (fcDragCtl >= 0) { fcDragCtl = -1; saveLayout(); } }
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (dragG == GROUPS) { placeX = snapEnd(placeX); placeY = snapEnd(placeY); relayout(); }
-                dragG = -1; dragId = -1; pinchId = -1;
+                dragG = -1; dragId = -1; pinchId = -1; fcDragCtl = -1;
                 saveLayout(); invalidate();
                 return true;
             default:
@@ -441,6 +601,7 @@ final class TouchControls extends View {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (editing) return editTouch(e);
+        if (fcMobile && active()) return fcTouch(e);   // FC 27: the buttons, the toggle and the gestures are the overlay's
         int act = e.getActionMasked();
         switch (act) {
             case MotionEvent.ACTION_DOWN:
@@ -497,6 +658,318 @@ final class TouchControls extends View {
         if (changed) invalidate();
     }
 
+    // ---- FC Mobile touches: the gestures live here, in the overlay ----
+    private boolean fcTouch(MotionEvent e) {
+        int act = e.getActionMasked();
+        switch (act) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                int i = e.getActionIndex(), id = e.getPointerId(i);
+                float x = e.getX(i), y = e.getY(i);
+                if (fcToggleId < 0 && onFcToggle(x, y)) {
+                    fcToggleId = id;
+                    if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    return true;
+                }
+                if (toggleId < 0 && onToggle(x, y)) {   // the show / hide button, as below
+                    toggleId = id; toggleLong = false;
+                    postDelayed(longPress, 600);
+                    if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    return true;
+                }
+                fcDown(id, x, y);
+                break;
+            }
+            case MotionEvent.ACTION_MOVE:
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    int id = e.getPointerId(i);
+                    if (id != fcToggleId && id != toggleId) fcMove(id, e.getX(i), e.getY(i));
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP: {
+                int i = e.getActionIndex(), id = e.getPointerId(i);
+                if (id == fcToggleId) {
+                    fcToggleId = -1;
+                    if (onFcToggle(e.getX(i), e.getY(i))) fcFlipSet();
+                    return true;
+                }
+                if (id == toggleId) {
+                    toggleId = -1;
+                    removeCallbacks(longPress);
+                    if (!toggleLong && onToggle(e.getX(i), e.getY(i))) toggle();
+                    return true;
+                }
+                fcUp(id, e.getX(i), e.getY(i));
+                break;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                fcToggleId = -1; toggleId = -1;
+                removeCallbacks(longPress);
+                fcResetGestures();
+                send(act, 0, 0, 0);
+                break;
+            default:
+                return true;
+        }
+        poll();
+        return true;
+    }
+
+    /** A finger down in FC mode: the left stick and the holds go straight to the host; PASS and THROUGH wait (their tap may be the first of a double-tap) */
+    private void fcDown(int id, float x, float y) {
+        int ctl = fcHit(x, y);
+        if (ctl < 0) { send(MotionEvent.ACTION_DOWN, id, x, y); return; }   // the game's touchscreen
+        if (fcTracked(ctl)) { send(MotionEvent.ACTION_DOWN, id, x, y); return; }   // one pointer per control: the host ignores the second
+        int s = fcSlot();
+        if (s < 0) { send(MotionEvent.ACTION_DOWN, id, x, y); return; }   // no free slot: pass it on, untracked
+        fcPid[s] = id; fcCtl[s] = ctl; fcX0[s] = x; fcY0[s] = y; fcLX[s] = x; fcLY[s] = y; fcT0[s] = System.currentTimeMillis();
+        fcSent[s] = false; fcFired[s] = false; fcReleased[s] = false;
+        int role = fcRole[ctl];
+        if (role == FC_LS) { send(MotionEvent.ACTION_DOWN, id, x, y); fcSent[s] = true; return; }
+        if ((role == FC_MID || role == FC_LOW) && fcAttack) return;   // THROUGH / PASS (attack): the tap waits for the double-tap window
+        send(MotionEvent.ACTION_DOWN, id, x, y);   // a hold or a plain tap: the press starts at once
+        fcSent[s] = true;
+    }
+
+    private void fcMove(int id, float x, float y) {
+        int s = fcFind(id);
+        if (s < 0) { send(MotionEvent.ACTION_MOVE, id, x, y); return; }   // a touchscreen finger
+        fcLX[s] = x; fcLY[s] = y;
+        int ctl = fcCtl[s];
+        if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_MOVE, id, x, y); return; }
+        if (fcSent[s] && !fcReleased[s]) send(MotionEvent.ACTION_MOVE, id, x, y);   // a hold's moves go on; a taken-over pointer's do not
+        if (fcFired[s] || fcReleased[s]) return;
+        float dx = x - fcX0[s], dy = y - fcY0[s];
+        float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
+        if (dx * dx + dy * dy >= min * min) fcSwipe(s, dx, dy);
+    }
+
+    private void fcUp(int id, float x, float y) {
+        int s = fcFind(id);
+        if (s < 0) { send(MotionEvent.ACTION_UP, id, x, y); return; }   // a touchscreen finger
+        if (fcGkOwner == s) fcGkEnd();
+        if (fcReleased[s]) { fcDrop(s); return; }   // the gesture already let go in the host
+        if (fcSent[s]) { send(MotionEvent.ACTION_UP, id, x, y); fcDrop(s); return; }
+        if (fcFired[s]) { fcDrop(s); return; }   // a swipe already acted for this touch
+        // PASS / THROUGH (attack): the tap waited for the double-tap window
+        int ctl = fcCtl[s];
+        long dt = System.currentTimeMillis() - fcT0[s];
+        float dx = x - fcX0[s], dy = y - fcY0[s];
+        float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
+        if (dt <= FC_TAP_MAX_MS && dx * dx + dy * dy < min * min) {
+            if (fcPendCtl == ctl && System.currentTimeMillis() - fcPendUp <= FC_DOUBLE_MS) {
+                removeCallbacks(fcPendRun); fcPendCtl = -1;   // the second tap: the double-tap action, not two singles
+                // PASS: a short, slightly elevated pass — L+B brief. THROUGH: the same, longer and stronger — L+Y brief.
+                // Both are working mappings, VERIFY by testing: the elevation and the length are the game's, not the overlay's.
+                fcDoubleTap(s, fcL, ctl);
+            } else {
+                fcPendCtl = ctl; fcPendUp = System.currentTimeMillis();
+                postDelayed(fcPendRun, FC_DOUBLE_MS);
+            }
+        }
+        fcDrop(s);
+    }
+
+    /** A swipe past the threshold on a button: the direction picks the scripted action (SPEC.md). The swipe fires once per touch. */
+    private void fcSwipe(int s, float dx, float dy) {
+        fcFired[s] = true;
+        int ctl = fcCtl[s], role = fcRole[ctl];
+        boolean up = -dy > Math.abs(dx), right = dx > Math.abs(dy), down = dy > Math.abs(dx), left = -dx > Math.abs(dy);
+        if (role == FC_A && fcAttack) {
+            if (left || right) fcFakeShot(s, dx, dy);   // a fake shot in that direction: A then B quickly, the stick toward the swipe
+            else if (down) fcCombo(s, fcR, ctl);         // finesse: R+A
+            else fcCombo(s, fcL, ctl);                   // chip: L+A
+        } else if (role == FC_LOW && fcAttack) {
+            if (up) fcTapCtl(s, fcX);                    // cross: X
+            else fcCombo(s, fcR, ctl);                   // driven pass: R+B
+        } else if (role == FC_MID && fcAttack) {
+            if (up) fcCombo(s, fcL, ctl);                // through lob: L+Y
+            else fcTapSingle(s);                         // any other swipe is a plain through ball
+        } else if (role == FC_MID) {
+            if (down) fcGkRush(s);                       // 2ND DEF down: the keeper comes out
+        } else if (role == FC_LOW) {
+            fcFlick(s, dx, dy);                         // SWITCH: the right stick flicks that way
+        } else if (role == FC_BIG && fcAttack) {
+            fcSkill(s);                                  // SPRINT: any swipe is a random skill move (ZR stays held by the finger)
+        } else if (role == FC_BIG) {
+            if (right) fcTapCtl(s, fcB);                 // SPRINT & TACKLE right: a standing foot-stretch tackle — a B tap, a working mapping, VERIFY by testing (the user said "like A" but described a foot-stretch, not a full slide)
+        }
+        // SLIDE (defense) has no swipe: the tap completes on the finger's lift
+    }
+
+    /** A fake shot: A then B quickly, the left stick toward the swipe (only when the stick is free: a thumb already on it keeps its own direction) */
+    private void fcFakeShot(int s, float dx, float dy) {
+        fcRelease(s);
+        if (fcLs >= 0 && !fcLsHeld()) {
+            float m = (float) Math.hypot(dx, dy);
+            int ox = Math.round(dx / m * r[fcLs] * 0.8f), oy = Math.round(dy / m * r[fcLs] * 0.8f);
+            fcPlay(new int[][] {
+                {0, 0, MotionEvent.ACTION_DOWN, fcLs, ox, oy},
+                {0, 1, MotionEvent.ACTION_DOWN, fcB, 0, 0},
+                {FC_TAP_HOLD_MS, 1, MotionEvent.ACTION_UP, fcB, 0, 0},
+                {0, 0, MotionEvent.ACTION_UP, fcLs, 0, 0},
+            }, 2);
+        } else {
+            fcPlay(new int[][] {
+                {0, 0, MotionEvent.ACTION_DOWN, fcB, 0, 0},
+                {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, fcB, 0, 0},
+            }, 1);
+        }
+    }
+
+    /** A modifier held with a button (finesse R+A, chip L+A, driven pass R+B, through lob L+Y): the real pointer lets go, the modifier goes down, the button taps, the modifier lets go */
+    private void fcCombo(int s, int mod, int btn) {
+        if (mod < 0 || btn < 0) return;
+        fcRelease(s);
+        fcPlay(new int[][] {
+            {0, 0, MotionEvent.ACTION_DOWN, mod, 0, 0},
+            {0, 1, MotionEvent.ACTION_DOWN, btn, 0, 0},
+            {FC_SEQ_HOLD_MS, 1, MotionEvent.ACTION_UP, btn, 0, 0},
+            {0, 0, MotionEvent.ACTION_UP, mod, 0, 0},
+        }, 2);
+    }
+
+    /** A lone helper tap (cross X, the standing tackle B): the real pointer lets go, the helper taps */
+    private void fcTapCtl(int s, int helper) {
+        if (helper < 0) return;
+        fcRelease(s);
+        fcPlay(new int[][] {
+            {0, 0, MotionEvent.ACTION_DOWN, helper, 0, 0},
+            {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, helper, 0, 0},
+        }, 1);
+    }
+
+    /** A swipe with no action of its own (THROUGH sideways or down): the plain tap it interrupted */
+    private void fcTapSingle(int s) {
+        int ctl = fcCtl[s];
+        if (fcPendCtl == ctl) { removeCallbacks(fcPendRun); fcPendCtl = -1; }
+        fcPlay(new int[][] {
+            {0, 0, MotionEvent.ACTION_DOWN, ctl, 0, 0},
+            {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, ctl, 0, 0},
+        }, 1);
+    }
+
+    /** A double-tap: the modifier held with the button, briefly (PASS L+B, THROUGH L+Y — both working mappings, VERIFY by testing) */
+    private void fcDoubleTap(int s, int mod, int btn) {
+        if (mod < 0 || btn < 0) return;
+        fcPlay(new int[][] {
+            {0, 0, MotionEvent.ACTION_DOWN, mod, 0, 0},
+            {0, 1, MotionEvent.ACTION_DOWN, btn, 0, 0},
+            {FC_DOUBLE_HOLD_MS, 1, MotionEvent.ACTION_UP, btn, 0, 0},
+            {0, 0, MotionEvent.ACTION_UP, mod, 0, 0},
+        }, 2);
+    }
+
+    /** SWITCH swiped: the right stick flicks that way (the real pointer lets go of L first, so the flick alone switches) */
+    private void fcFlick(int s, float dx, float dy) {
+        if (fcRs < 0) return;
+        fcRelease(s);
+        float m = (float) Math.hypot(dx, dy);
+        int ox = Math.round(dx / m * r[fcRs] * 0.8f), oy = Math.round(dy / m * r[fcRs] * 0.8f);
+        fcPlay(new int[][] {
+            {0, 0, MotionEvent.ACTION_DOWN, fcRs, 0, 0},
+            {FC_FLICK_MS / 3, 0, MotionEvent.ACTION_MOVE, fcRs, ox, oy},
+            {FC_FLICK_MS * 2 / 3, 0, MotionEvent.ACTION_UP, fcRs, 0, 0},
+        }, 1);
+    }
+
+    /** SPRINT swiped: a random skill move — R held while the right stick flicks a random way (the game enforces the player's skill stars). ZR stays held by the finger. */
+    private void fcSkill(int s) {
+        if (fcR < 0 || fcRs < 0) return;
+        double a = fcRnd.nextDouble() * Math.PI * 2;
+        int ox = (int) Math.round(Math.cos(a) * r[fcRs] * 0.8f), oy = (int) Math.round(Math.sin(a) * r[fcRs] * 0.8f);
+        fcPlay(new int[][] {
+            {0, 0, MotionEvent.ACTION_DOWN, fcR, 0, 0},
+            {0, 1, MotionEvent.ACTION_DOWN, fcRs, 0, 0},
+            {FC_FLICK_MS / 3, 1, MotionEvent.ACTION_MOVE, fcRs, ox, oy},
+            {FC_FLICK_MS * 2 / 3, 1, MotionEvent.ACTION_UP, fcRs, 0, 0},
+            {0, 0, MotionEvent.ACTION_UP, fcR, 0, 0},
+        }, 2);
+    }
+
+    /** 2ND DEF swiped down: the keeper comes out — Y held until the finger lifts (at most FC_GK_MAX_MS) */
+    private void fcGkRush(int s) {
+        if (fcY < 0 || fcGkSyn >= 0) return;
+        int slot = fcSynAlloc(1);
+        if (slot < 0) return;
+        fcGkSyn = slot; fcGkOwner = s;
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + slot, fcY, 0, 0);
+        postDelayed(fcGkCap, FC_GK_MAX_MS);
+        poll();
+    }
+    private void fcGkEnd() {
+        if (fcGkSyn < 0) return;
+        removeCallbacks(fcGkCap);
+        fcSendSyn(MotionEvent.ACTION_UP, 100 + fcGkSyn, fcY, 0, 0);
+        fcSynFree(fcGkSyn, 1); fcGkSyn = -1; fcGkOwner = -1;
+        poll();
+    }
+
+    /** The gesture takes the pointer over: the host releases the button it held, and the overlay's scripted touches drive from here */
+    private void fcRelease(int s) {
+        if (fcReleased[s] || !fcSent[s]) return;
+        send(MotionEvent.ACTION_UP, fcPid[s], fcLX[s], fcLY[s]);
+        fcReleased[s] = true;
+        poll();
+    }
+
+    /** Plays a scripted gesture: steps of {delay after the previous step, pointer slot, action, control, offset x, offset y (px from the control's centre)}.
+     *  The steps run on the view's handler; a newer sequence, a cancel, a set flip or the controls hiding stops the chain (fcSeq). */
+    private void fcPlay(int[][] steps, int nPtr) {
+        int base = fcSynAlloc(nPtr);
+        if (base < 0) { Native.note("[RED] FC Mobile: no synthetic pointer free for a scripted gesture"); return; }
+        int gen = ++fcSeq;
+        fcStep(steps, 0, base, nPtr, gen);
+    }
+    private void fcStep(int[][] steps, int i, int base, int nPtr, int gen) {
+        if (gen != fcSeq || i >= steps.length) { fcSynFree(base, nPtr); return; }
+        int[] st = steps[i];
+        postDelayed(() -> {
+            if (gen != fcSeq || !fcMobile || !active()) { fcSynFree(base, nPtr); return; }
+            int ctl = st[3];
+            if (ctl >= 0 && ctl < n) fcSendSyn(st[2], 100 + base + st[1], ctl, st[4], st[5]);
+            poll();
+            fcStep(steps, i + 1, base, nPtr, gen);
+        }, i == 0 ? 0 : st[0]);
+    }
+
+    /** A synthetic touch at a control's centre (plus an offset in px, for a stick tilt): the host drives that control as if a finger were there */
+    private void fcSendSyn(int action, int ptr, int ctl, int ox, int oy) {
+        send(action, ptr, cx[ctl] + ox, cy[ctl] + oy);
+    }
+
+    /** Synthetic pointer ids 100..107, a block of n consecutive ones for one gesture (a sequence holds its block until its last step) */
+    private int fcSynAlloc(int n) {
+        for (int b = 0; b + n <= fcSyn.length; b++) {
+            boolean free = true;
+            for (int k = 0; k < n; k++) if (fcSyn[b + k]) free = false;
+            if (!free) continue;
+            for (int k = 0; k < n; k++) fcSyn[b + k] = true;
+            return b;
+        }
+        return -1;
+    }
+    private void fcSynFree(int base, int n) { for (int k = 0; k < n && base + k < fcSyn.length; k++) fcSyn[base + k] = false; }
+
+    /** Which control a touch hits, by the host's own rule (input_map.c hit: the smallest distance over radius among the circles that hold it) */
+    private int fcHit(float x, float y) {
+        int best = -1; float bd = 0;
+        float h = getHeight();
+        for (int i = 0; i < n; i++) {
+            float dx = (x - cx[i]) / h, dy = (y - cy[i]) / h;   // the host's distance, in units of the view's height
+            float d = (float) Math.hypot(dx, dy);
+            float grab = kind[i] == STICK ? 1.4f : kind[i] == DPAD ? 1.3f : 1f;
+            if (d <= r[i] / h * grab && (best < 0 || d / (r[i] / h) < bd)) { best = i; bd = d / (r[i] / h); }
+        }
+        return best;
+    }
+    private int fcSlot() { for (int s = 0; s < fcPid.length; s++) if (fcPid[s] < 0) return s; return -1; }
+    private int fcFind(int id) { for (int s = 0; s < fcPid.length; s++) if (fcPid[s] == id) return s; return -1; }
+    private boolean fcTracked(int ctl) { for (int s = 0; s < fcCtl.length; s++) if (fcCtl[s] == ctl) return true; return false; }
+    private boolean fcLsHeld() { return fcLs >= 0 && fcTracked(fcLs); }
+    private void fcDrop(int s) { fcPid[s] = -1; fcCtl[s] = -1; fcSent[s] = false; fcFired[s] = false; fcReleased[s] = false; }
+
     // ---- Drawing ----
     private int alpha(float a) { return Math.max(0, Math.min(255, Math.round(255 * a * opacity))); }
 
@@ -519,10 +992,31 @@ final class TouchControls extends View {
         }
         if (!on) return;
         drawControls(c);
+        if (fcMobile) drawFcToggle(c);
+    }
+
+    /** The attack / defense toggle (top centre, right of the show / hide button): a small circle reading ATK or DEF */
+    private void drawFcToggle(Canvas c) {
+        fill.setColor(Color.argb(alpha(0.35f), 0, 0, 0));
+        c.drawCircle(fcTx, fcTy, fcTr, fill);
+        line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
+        c.drawCircle(fcTx, fcTy, fcTr, line);
+        text.setColor(Color.argb(alpha(1f), 255, 255, 255));
+        text.setTextSize(fcTr * 0.95f);
+        c.drawText(fcAttack ? "ATK" : "DEF", fcTx, fcTy - (text.descent() + text.ascent()) / 2, text);
+    }
+    private boolean onFcToggle(float x, float y) { float dx = x - fcTx, dy = y - fcTy, g = fcTr * 1.6f; return fcMobile && dx * dx + dy * dy <= g * g; }
+    private void fcFlipSet() {
+        fcAttack = !fcAttack;
+        prefs().edit().putBoolean("fc_attack@" + FC_TITLE_ID, fcAttack).commit();
+        fcResetGestures();
+        relayout();   // the host's layout changes, so it releases every pointer it held (input_map.c): a held sprint ends on the flip
+        Native.note("on-screen controls: FC Mobile set " + (fcAttack ? "attack" : "defense"));
     }
 
     private void drawControls(Canvas c) {
         for (int i = 0; i < n; i++) {
+            if (fcHidden[i]) continue;   // a helper: drawn nowhere, pressed only by a scripted gesture
             boolean held = pressed[i] != 0;
             fill.setColor(held ? Color.argb(alpha(0.55f), 255, 255, 255) : Color.argb(alpha(0.35f), 0, 0, 0));
             line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
@@ -538,8 +1032,16 @@ final class TouchControls extends View {
                     c.drawCircle(cx[i], cy[i], r[i], line);
                 }
                 text.setColor(held ? Color.argb(alpha(1f), 0, 0, 0) : Color.argb(alpha(1f), 255, 255, 255));
-                text.setTextSize(r[i] * (label[i].length() > 1 ? 0.72f : 0.95f));
-                c.drawText(label[i], cx[i], cy[i] - (text.descent() + text.ascent()) / 2, text);
+                // A label in lines ("SPRINT\n& TACKLE"), shrunk until its longest line fits the circle
+                String[] lines = label[i].split("\n", -1);
+                float ts = r[i] * (label[i].length() > 1 ? 0.72f : 0.95f);
+                text.setTextSize(ts);
+                float widest = 0; for (String ln : lines) widest = Math.max(widest, text.measureText(ln));
+                while (widest > r[i] * 1.7f && ts > r[i] * 0.3f) { ts *= 0.9f; text.setTextSize(ts); widest = 0; for (String ln : lines) widest = Math.max(widest, text.measureText(ln)); }
+                for (int k = 0; k < lines.length; k++) {
+                    float yy = cy[i] + (k - (lines.length - 1) / 2f) * ts * 1.15f - (text.descent() + text.ascent()) / 2;
+                    c.drawText(lines[k], cx[i], yy, text);
+                }
             }
         }
     }
@@ -574,7 +1076,8 @@ final class TouchControls extends View {
         }
         text.setTextSize(13 * u);
         text.setColor(Color.argb(230, 255, 255, 255));
-        String hint = dragG >= 0 && dragG < GROUPS ? GROUP_NAME[dragG] + ": drag to move, a second finger to resize (" + Math.round(gsc[dragG] * 100) + " %)"
+        String hint = fcDragCtl >= 0 ? (label[fcDragCtl].isEmpty() ? "Left stick" : label[fcDragCtl].replace("\n", " ")) + ": drag to move"
+                : dragG >= 0 && dragG < GROUPS ? GROUP_NAME[dragG] + ": drag to move, a second finger to resize (" + Math.round(gsc[dragG] * 100) + " %)"
                 : dragG == GROUPS ? "picture: drag into the black bars" : "Drag a control or the picture; pinch a control to resize it";
         c.drawText(hint, w / 2f, y + bh + 22 * u, text);
     }
@@ -618,7 +1121,7 @@ final class TouchControls extends View {
     Runnable openSettings;
     private void settings() { if (openSettings != null) openSettings.run(); }
 
-    /** The on-screen controls' rows of the in-game panel: Auto / On / Off, opacity, size, the haptic tick, the log over the game, Reset and the layout editor; each applies at once (kept for every game) */
+    /** The on-screen controls' rows of the in-game panel: Auto / On / Off, opacity, size, the haptic tick, the log over the game, Reset and the layout editor; each applies at once (kept for every game). FC 27 only: an "FC button size" row for the new buttons (70..130 %). */
     void controlRows(Context ctx, LinearLayout box) {
         RadioGroup mg = new RadioGroup(ctx);
         mg.setOrientation(RadioGroup.HORIZONTAL);
@@ -626,24 +1129,26 @@ final class TouchControls extends View {
         mg.check(4000 + mode);
         mg.setOnCheckedChangeListener((g, id) -> { mode(ctx, id - 4000); setMode(id - 4000); });
         box.addView(mg);
-        TextView ol = new TextView(ctx), sl = new TextView(ctx);
-        SeekBar os = new SeekBar(ctx), ss = new SeekBar(ctx);
+        TextView ol = new TextView(ctx), sl = new TextView(ctx), fl = new TextView(ctx);
+        SeekBar os = new SeekBar(ctx), ss = new SeekBar(ctx), fs = new SeekBar(ctx);
         CheckBox hb = new CheckBox(ctx), lb = new CheckBox(ctx), tb = new CheckBox(ctx);
         os.setMax(90); os.setProgress(Math.round(opacity * 100) - 10);   // 10..100 %
         ss.setMax(90); ss.setProgress(Math.round(scale * 100) - 60);     // 60..150 %
-        os.setKeyProgressIncrement(5); ss.setKeyProgressIncrement(5);   // the D-pad's left / right: 5 % a press
+        fs.setMax(60); fs.setProgress(Math.round(fcScale * 100) - 70);   // FC 27 only: 70..130 %
+        os.setKeyProgressIncrement(5); ss.setKeyProgressIncrement(5); fs.setKeyProgressIncrement(5);   // the D-pad's left / right: 5 % a press
         hb.setText("Vibrate on press"); hb.setChecked(haptics);
         lb.setText("Show the log over the game"); lb.setChecked(showLog(ctx));
         tb.setText("Show / hide button (top centre)"); tb.setChecked(button);
         tb.setOnCheckedChangeListener((b, v) -> setToggleButton(v));
-        Runnable labels = () -> { ol.setText("Opacity " + (os.getProgress() + 10) + " %"); sl.setText("Size " + (ss.getProgress() + 60) + " %"); };
+        Runnable labels = () -> { ol.setText("Opacity " + (os.getProgress() + 10) + " %"); sl.setText("Size " + (ss.getProgress() + 60) + " %"); fl.setText("FC button size " + (fs.getProgress() + 70) + " %"); };
         labels.run();
         SeekBar.OnSeekBarChangeListener live = new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar b, int v, boolean user) {
                 labels.run();
                 opacity = (os.getProgress() + 10) / 100f;
                 float ns = (ss.getProgress() + 60) / 100f;
-                if (ns != scale) { scale = ns; layout(getWidth(), getHeight()); }
+                float nfs = (fs.getProgress() + 70) / 100f;
+                if (ns != scale || nfs != fcScale) { scale = ns; fcScale = nfs; layout(getWidth(), getHeight()); }
                 invalidate();
                 save();
             }
@@ -652,12 +1157,15 @@ final class TouchControls extends View {
         };
         os.setOnSeekBarChangeListener(live);
         ss.setOnSeekBarChangeListener(live);
+        fs.setOnSeekBarChangeListener(live);
         hb.setOnCheckedChangeListener((b, v) -> { haptics = v; save(); });
         lb.setOnCheckedChangeListener((b, v) -> prefs().edit().putBoolean("log", v).commit());
         android.widget.Button reset = new android.widget.Button(ctx);
         reset.setText("Reset the controls");
-        reset.setOnClickListener(v -> { os.setProgress(50); ss.setProgress(40); hb.setChecked(true); });   // 60 % opacity, 100 % size, the tick on
-        box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss); box.addView(hb); box.addView(lb); box.addView(tb); box.addView(reset);
+        reset.setOnClickListener(v -> { os.setProgress(50); ss.setProgress(40); if (fcMobile) fs.setProgress(30); hb.setChecked(true); });   // 60 % opacity, 100 % size, the tick on
+        box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss);
+        if (fcMobile) { box.addView(fl); box.addView(fs); }   // FC 27 only: the new buttons' own size
+        box.addView(hb); box.addView(lb); box.addView(tb); box.addView(reset);
         android.widget.Button ed = new android.widget.Button(ctx);   // the layout editor (runs onEditStart); the picture's position is in the panel's Picture rows (positionRows)
         ed.setText("Edit the controls layout…");
         ed.setOnClickListener(v -> startEditLayout());
@@ -667,5 +1175,5 @@ final class TouchControls extends View {
     /** Whether GameActivity keeps the newest log lines over the picture once the game draws (off by default; the settings dialog's last box) */
     static boolean showLog(Context c) { return Prefs.open(c, "touch_controls").getBoolean("log", false); }
 
-    private void save() { prefs().edit().putFloat("opacity", opacity).putFloat("scale", scale).putBoolean("haptics", haptics).commit(); }
+    private void save() { prefs().edit().putFloat("opacity", opacity).putFloat("scale", scale).putFloat("fc_scale", fcScale).putBoolean("haptics", haptics).commit(); }
 }
