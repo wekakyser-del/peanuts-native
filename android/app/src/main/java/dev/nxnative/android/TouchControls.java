@@ -57,7 +57,7 @@ final class TouchControls extends View {
     private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
     private static final int FC_POWER_MS = 800;   // the SHOOT hold that arms the power shot (the charge ring fills over this long)
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (chip, driven pass, lob) holds
-    private static final int FC_RUN_TAP_MS = 150;   // the forward-run trigger tap (THROUGH right): a clean L tap, long enough for the game to register it as a run trigger
+    private static final int FC_RUN_TAP_MS = 250;   // the forward-run trigger tap (THROUGH right): a clean L tap, long enough for the game to register it as a run trigger (150 ms was too short — nobody ran)
     private static final int FC_FINESSE_LEAD_MS = 60;   // the finesse modifier R leads A by this long, so the game registers it before the shot
     private static final int FC_FINESSE_HOLD_MS = 280;   // the finesse shot holds this long, so it has the power to lift and curl (the generic 120 ms hold is a weak low shot that stays on the ground)
     private static final int FC_TACKLE_MS = 400;   // defense SPRINT & TACKLE re-taps B (standing tackle) this often while held
@@ -135,6 +135,18 @@ final class TouchControls extends View {
     private int fcToggleId = -1;
     private float fcTogX0, fcTogY0;   // where the toggle's finger went down (a left / right swipe past the threshold flips the set at once)
     private boolean fcTogFlipped;   // the toggle already flipped on this touch's swipe (so the lift does not flip it again)
+    // The left stick across a set flip: the flip's relayout() makes the host release every pointer it held (input_map.c nxin_touch_set_layout releases
+    // all pointers and zeroes the sticks unconditionally), so the stick finger is forgotten and the player stops. The flip saves the stick finger
+    // here and, after the relayout, re-sends its DOWN (same pointer id, same place) so the host re-acquires it on the stick and the deflection
+    // comes back. The real finger's lift ends it normally (fcUp), so it can never stick.
+    private int fcStickSaveId = -1;   // the real pointer id holding the left stick across a flip, -1 none
+    private float fcStickSaveX, fcStickSaveY, fcStickSaveX0, fcStickSaveY0;   // where that finger is / went down
+    // The THROUGH right-arrow run trigger: a dedicated L tap (250 ms), not fcPlay — its UP is never skipped by a generation change, so L can never
+    // stick down and turn every later Y press into a lob. A button pressed during the tap ends it first (fcRunEnd in fcDown), so the press is clean.
+    private int fcRunSyn = -1;   // the synthetic pointer slot holding L for the run trigger, -1 none
+    private final Runnable fcRunUp = new Runnable() {
+        @Override public void run() { fcRunEnd(); }
+    };
     // The power shot on SHOOT (a long press, 800 ms): the press goes out at once (A starts charging) and a ring fills; at 800 ms it arms (L and R held too, L+R+A) and the button glows; the lift fires it. No cancel after arming: the ring is the warning.
     private int fcPowerSlot = -1;   // the tracked-pointer slot holding SHOOT for a power shot, -1 none
     private long fcPowerT0;   // when that finger went down (uptimeMillis)
@@ -257,6 +269,7 @@ final class TouchControls extends View {
         fcGkEnd();
         fcPowerStop();   // a power-shot hold ends too (its modifiers must not stay held)
         fcTackleStop();   // the defense tackling stops too (its B taps must not keep firing)
+        fcRunEnd();   // the run trigger's L tap ends too (its L must not stay held)
         // A delayed L+R release after an armed shot (fcPowerFirePending) is cancelled here and the modifiers let go now — the reset is a hard stop.
         removeCallbacks(fcPowerRelease);
         if (fcPowerRelSyn >= 0) {
@@ -888,6 +901,7 @@ final class TouchControls extends View {
         fcSent[s] = false; fcFired[s] = false; fcReleased[s] = false;
         int role = fcRole[ctl];
         if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_DOWN, id, x, y); fcSent[s] = true; return; }
+        if (fcRunSyn >= 0) fcRunEnd();   // a button pressed during the run trigger's L tap: L goes up FIRST, so this press is clean (never L+Y / L+B / L+A) — the press is not delayed or dropped, and the run trigger ends
         send(MotionEvent.ACTION_DOWN, id, x, y);   // every button: the press starts at once, no waiting
         fcSent[s] = true;
         if (haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);   // a light tick on the press, FC Mobile feel: once, on touch-down (poll() does not tick in FC mode, so it never doubles)
@@ -980,26 +994,21 @@ final class TouchControls extends View {
         }
     }
 
-    /** Power Shot on SHOOT: the press already went out (A is held — the normal shot is charging) and L+R are held too, from the press (see fcPowerStart): the game must see L+R+A from the start for the Power Shot to register, whether it decides at press time or at release time. The ring still decides the outcome: a lift before it fills releases L+R before A (a normal shot, power = hold duration); a lift after it fills releases A before L+R (a Power Shot). There is no cancel after arming: the ring is the warning. */
+    /** Power Shot on SHOOT: the press already went out (A is held — the normal shot is charging). L+R are held ONLY from 800 ms, when the ring fills
+     *  and the shot arms — NOT from the press: holding them from the press made the game see L+R+A at once, so every tap became a Power Shot and
+     *  the normal shot was gone. A quick tap never holds L+R (a normal shot); a hold past the ring arms it (L+R held from 800 ms) and the lift
+     *  fires it. On an armed lift, A goes up FIRST while L+R are still held, then L+R let go 80 ms later (the game reads L+R+A = Power Shot).
+     *  On an unarmed lift (before 800 ms), it is a normal shot. There is no cancel after arming: the ring is the warning. */
     private void fcPowerStart(int s) {
         fcPowerSlot = s; fcPowerT0 = SystemClock.uptimeMillis(); fcPowerArmed = false; fcPowerSyn = -1;
-        // Hold L+R from the press, not just from 800 ms: if the game decides Power Shot vs normal at press time, holding them only from 800 ms is too late.
-        // The ring still decides the outcome — an early lift releases L+R before A (normal), a late lift releases A before L+R (Power Shot).
-        if (fcL >= 0 && fcR >= 0) {
-            int base = fcSynAlloc(2);
-            if (base >= 0) {
-                fcPowerSyn = base;
-                fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base, fcL, 0, 0);
-                fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 1, fcR, 0, 0);
-                poll();
-            }
-        }
+        // L+R are NOT held yet: they are held only when the ring fills (fcPowerArm, 800 ms). Holding them from the press broke the normal shot —
+        // the game saw L+R+A at once and every tap became a Power Shot.
         postDelayed(fcPowerTick, 50);
     }
     private void fcPowerArm() {
         if (fcPowerSlot < 0 || fcPowerArmed) return;
         if (fcPowerSyn < 0) {
-            // No synthetic pointer was free at the press: try to hold L+R now (a block may have freed since).
+            // Hold L+R now, at 800 ms (the ring filled): the game must see L+R+A from here for the Power Shot to register.
             if (fcL < 0 || fcR < 0) return;
             int base = fcSynAlloc(2);
             if (base < 0) return;   // still no synthetic pointer free: stay a normal shot (the tick retries shortly)
@@ -1008,7 +1017,7 @@ final class TouchControls extends View {
             fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 1, fcR, 0, 0);
             poll();
         }
-        // L+R are held (since the press, or just now): the ring filling only marks the shot as armed (the button glows).
+        // L+R are held now: the ring filling marks the shot as armed (the button glows).
         fcPowerArmed = true;
         invalidate();   // the button glows
     }
@@ -1116,14 +1125,28 @@ final class TouchControls extends View {
         }, 3);
     }
 
-    /** THROUGH swiped right: the forward run ONLY — a clean 150 ms L tap, then nothing. No pass is played automatically: the user decides after the run starts, pressing THROUGH himself (tap = through ball) or PASS or any other button if he wants to play the pass, or playing nothing at all. VERIFY by testing that a teammate runs forward and NO pass is played automatically. */
+    /** THROUGH swiped right: the forward run ONLY — a clean 250 ms L tap, then nothing. No pass is played automatically: the user decides after the run starts, pressing THROUGH himself (tap = through ball) or PASS or any other button if he wants to play the pass, or playing nothing at all. The tap is 250 ms (150 ms was too short — nobody ran) and it is a dedicated mechanism, not fcPlay: its UP is never skipped by a generation change, so L can never stick down and turn every later Y press into a lob. If the user presses a button during the tap, L goes up FIRST (fcRunEnd in fcDown), so the press is clean — the press is never delayed or dropped. VERIFY by testing that a teammate runs forward and NO pass is played automatically, and that a THROUGH tap after the run is a clean ground through, not a lob. */
     private void fcThroughRun(int s) {
         if (fcL < 0) return;
         fcRelease(s);
-        fcPlay(new int[][] {
-            {0, 0, MotionEvent.ACTION_DOWN, fcL, 0, 0},          // L tap: trigger a forward run (150 ms, a clean tap)
-            {FC_RUN_TAP_MS, 0, MotionEvent.ACTION_UP, fcL, 0, 0},
-        }, 1);
+        fcRunEnd();   // a previous run trigger still in flight: end it first (don't stack two L taps)
+        int slot = fcSynAlloc(1);
+        if (slot < 0) { Native.note("[RED] FC Mobile: no synthetic pointer free for the run trigger"); return; }
+        fcRunSyn = slot;
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + slot, fcL, 0, 0);
+        postDelayed(fcRunUp, FC_RUN_TAP_MS);
+        poll();
+    }
+    /** Ends the run trigger's L tap at once: L goes up, the synthetic pointer frees, the lock clears. A no-op when no run trigger is in flight.
+     *  Called when a button is pressed during the tap (fcDown, so the press is clean, never L+Y / L+B / L+A), when the tap's time is up (fcRunUp),
+     *  and when a reset stops the gestures. L is never stuck: the UP is sent here in every path, not gated on a generation. */
+    private void fcRunEnd() {
+        removeCallbacks(fcRunUp);
+        if (fcRunSyn < 0) return;
+        if (fcL >= 0) fcSendSyn(MotionEvent.ACTION_UP, 100 + fcRunSyn, fcL, 0, 0);
+        fcSynFree(fcRunSyn, 1);
+        fcRunSyn = -1;
+        poll();
     }
 
     /** SWITCH swiped: the right stick flicks that way (the real pointer lets go of L first, so the flick alone switches) */
@@ -1339,8 +1362,34 @@ final class TouchControls extends View {
     private void fcFlipSet() {
         fcAttack = !fcAttack;
         prefs().edit().putBoolean("fc_attack@" + FC_TITLE_ID, fcAttack).commit();
+        // Save the left stick finger: the relayout below makes the host release every pointer it held (input_map.c nxin_touch_set_layout releases
+        // all pointers and zeroes the sticks unconditionally), which would reset the stick to centre and stop the player.
+        fcStickSaveId = -1;
+        for (int s = 0; s < fcCtl.length; s++) {
+            if (fcLs >= 0 && fcCtl[s] == fcLs) {   // the left stick is held: its real pointer id and place
+                fcStickSaveId = fcPid[s]; fcStickSaveX = fcLX[s]; fcStickSaveY = fcLY[s]; fcStickSaveX0 = fcX0[s]; fcStickSaveY0 = fcY0[s];
+                break;
+            }
+        }
         fcResetGestures();
         relayout();   // the host's layout changes, so it releases every pointer it held (input_map.c): a held sprint ends on the flip
+        // Restore the stick finger: the host forgot it in the relayout (its pointer array was cleared), so re-send its DOWN with the same id and
+        // place — the host re-acquires it on the stick and the deflection comes back, so the player keeps moving in the same direction. The View
+        // tracks it again too, so the finger's moves steer and its lift ends it normally (fcUp): it can never stick.
+        if (fcStickSaveId >= 0 && fcLs >= 0) {
+            int s = fcSlot();
+            if (s >= 0) {
+                float dx = fcStickSaveX - cx[fcLs], dy = fcStickSaveY - cy[fcLs];
+                float m = (float) Math.hypot(dx, dy), max = r[fcLs] * 1.3f;   // clamp inside the stick's grab ring (1.4x) so the DOWN always hits it
+                if (m > max && m > 0) { dx = dx / m * max; dy = dy / m * max; }
+                float rx = cx[fcLs] + dx, ry = cy[fcLs] + dy;
+                fcPid[s] = fcStickSaveId; fcCtl[s] = fcLs; fcX0[s] = fcStickSaveX0; fcY0[s] = fcStickSaveY0; fcLX[s] = rx; fcLY[s] = ry;
+                fcSent[s] = true; fcFired[s] = false; fcReleased[s] = false;
+                send(MotionEvent.ACTION_DOWN, fcStickSaveId, rx, ry);
+                poll();   // the host's stick deflection comes back; the knob redraws at it (a tap-to-flip returns before fcTouch's poll)
+            }
+            fcStickSaveId = -1;
+        }
         Native.note("on-screen controls: FC Mobile set " + (fcAttack ? "attack" : "defense"));
     }
 
