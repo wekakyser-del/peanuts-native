@@ -37,7 +37,7 @@ import java.util.Arrays;
  * game's pause menu, a tactics D-pad below the left stick changes tactics / mentality and navigates menus, and the panel's "FC Mobile buttons" switch
  * turns the whole overlay off for the standard 6-group layout (menus). A small L·R trigger at the top centre shows two plain L and R buttons for
  * menus (tab switching, change player, teammate press); they hide 5 s later or when the finger lifts. The host only ever sees plain controls:
- * the visible buttons plus hidden helpers (R, L, X, Y, a second B, the right stick) that the scripted gestures press. A swipe or double-tap on a
+ * the visible buttons plus hidden helpers (R, L, X, Y, a second B, the right stick) that the scripted gestures press. A swipe on a
  * button is read here, in the overlay, and replayed as synthetic touches at the controls' centres (Native.touch with ids the host has never seen: real Android ids are small).
  * The game enforces what a player can do (skill stars, the shot's power); the overlay only presses the buttons.
  */
@@ -49,16 +49,14 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
-    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons); FC_LR is fixed, so it has no drag offset and the fdx/fdy arrays stay size 7
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_DIVE (size 8)
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
-    private static final int FC_TAP_MAX_MS = 350;    // a tap ends this soon after it starts
-    private static final int FC_DOUBLE_MS = 250;     // the second tap of a double-tap lands within this of the first tap's end (PASS and THROUGH pay this delay on every single tap: the first tap cannot go out until the window closes)
     private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
-    private static final int FC_DOUBLE_HOLD_MS = 70; // how briefly a double-tap holds its button (a short, slightly elevated pass, not a lob)
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (finesse, chip, driven pass, lob) holds
     private static final int FC_FLICK_MS = 90;       // a scripted stick flick's travel time
     private static final int FC_GK_MAX_MS = 2000;    // the goalkeeper rush holds Y at most this long (the finger's lift ends it sooner)
     private static final int FC_LR_SHOW_MS = 5000;  // the quick L / R pair hides this long after the trigger, unless a button is held
+    private static final int FC_C_RED = 0xFFE53935, FC_C_GREEN = 0xFF43A047, FC_C_BLUE = 0xFF1E88E5, FC_C_AMBER = 0xFFF9A825, FC_C_ORANGE = 0xFFFB8C00, FC_C_TEAL = 0xFF00897B, FC_C_PURPLE = 0xFF7B1FA2;   // the FC action buttons' fills, FC Mobile style (SHOOT/SLIDE red, PASS green, THROUGH blue, SPRINT amber, 2ND DEF orange, SWITCH teal, DIVE purple); the ATK/DEF toggle is green on attack, red on defense
 
     private final boolean input;   // the host takes touches (nxhost_input_touch)
     private SharedPreferences prefs() { return Prefs.open(getContext(), "touch_controls"); }   // read again when the other process wrote it (Prefs.open)
@@ -116,10 +114,12 @@ final class TouchControls extends View {
     private boolean fcMobile;   // this game is FC 27: the FC Mobile overlay instead of the 6-group one
     private boolean fcAttack = true;   // the set showing now (kept per title)
     private boolean fcOn = true;   // the FC Mobile overlay is on (the panel's "FC Mobile buttons" switch); off: the standard 6-group layout, for menus
-    private final float[] fdx = new float[7], fdy = new float[7];   // an FC button's drag offset, layout units, kept per screen shape (the editor)
+    private final float[] fdx = new float[8], fdy = new float[8];   // an FC button's drag offset, layout units, kept per screen shape (the editor)
     private int fcDragCtl = -1;   // the FC control the editor is dragging, -1 none
     private final boolean[] fcHidden = new boolean[MAX];   // a control no real touch reaches (a helper the gestures press)
     private final int[] fcRole = new int[MAX];   // FC_LS / FC_A / FC_MID / FC_LOW / FC_BIG, FC_NONE for a helper
+    private final int[] fcColor = new int[MAX];   // an FC action button's fill color (0 = the standard black fill); set in layoutFc()
+    private final String[] fcArrow = new String[MAX];   // the swipe arrows drawn inside an FC button ("" = none); set in layoutFc(), flips with the set
     private int fcLs = -1, fcR = -1, fcL = -1, fcX = -1, fcY = -1, fcB = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers
     private float fcTx, fcTy, fcTr;   // the attack / defense toggle
     private int fcToggleId = -1;
@@ -133,20 +133,7 @@ final class TouchControls extends View {
     private final int[] fcPid = new int[10];
     private final int[] fcCtl = new int[10];
     private final float[] fcX0 = new float[10], fcY0 = new float[10], fcLX = new float[10], fcLY = new float[10];
-    private final long[] fcT0 = new long[10];
     private final boolean[] fcSent = new boolean[10], fcFired = new boolean[10], fcReleased = new boolean[10];
-    private int fcPendCtl = -1;   // the control whose single tap waits out the double-tap window (PASS / THROUGH)
-    private long fcPendUp;
-    private final Runnable fcPendRun = () -> {   // the window closed with no second tap: the single tap goes out now
-        int ctl = fcPendCtl;
-        fcPendCtl = -1;
-        if (ctl < 0 || !fcMobile) return;
-        fcPlay(new int[][] {
-            {0, 0, MotionEvent.ACTION_DOWN, ctl, 0, 0},
-            {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, ctl, 0, 0},
-        }, 1);
-        poll();
-    };
     private int fcSeq = 0;   // a scripted sequence's generation: a newer one, a cancel or a set flip stops the chain
     private final boolean[] fcSyn = new boolean[8];   // synthetic pointer ids 100..107 in use
     private int fcGkOwner = -1;   // the tracked-pointer slot holding 2ND DEF while the keeper is out
@@ -196,10 +183,8 @@ final class TouchControls extends View {
         Native.note("on-screen controls: FC Mobile buttons " + (on ? "on (FC 27)" : "off"));
     }
 
-    /** A set flip, a cancel or the mode going off stops every gesture in flight: the pending single tap, the goalkeeper rush, the scripted sequences */
+    /** A set flip, a cancel or the mode going off stops every gesture in flight: the goalkeeper rush, the scripted sequences */
     private void fcResetGestures() {
-        removeCallbacks(fcPendRun);
-        fcPendCtl = -1;
         fcGkEnd();
         fcSeq++;
         Arrays.fill(fcPid, -1); Arrays.fill(fcCtl, -1);
@@ -260,6 +245,7 @@ final class TouchControls extends View {
     private int add(int k, long b, int s, int sh, float x, float y, float rad, String lb) {
         if (n >= MAX) return -1;
         kind[n] = k; buttons[n] = b; stick[n] = s; shape[n] = sh; cx[n] = x; cy[n] = y; r[n] = rad; label[n] = lb;
+        fcColor[n] = 0; fcArrow[n] = "";   // a fresh control starts with the standard black fill and no arrows; layoutFc() sets both for the FC action buttons
         return n++;
     }
 
@@ -353,7 +339,8 @@ final class TouchControls extends View {
     /** The FC Mobile overlay for FC 27: the left stick and a right cluster of big buttons (attack or defense, same places), a pause (+) button at the
      *  top centre and a tactics D-pad below the left stick, plus the hidden helpers the scripted gestures press (R, L, X, Y, a second B, the right
      *  stick) far off the view. The quick L / R buttons sit at the top centre left of the show / hide button, but only while the trigger has shown
-     *  them (fcLrShown). Positions follow the FC Mobile screenshots: the
+     *  them (fcLrShown). A purple DIVE button sits above the top-right button, in both sets, for penalties: a swipe flicks the right stick that way
+     *  (a dive), a tap stays central. Positions follow the FC Mobile screenshots: the
      *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
      *  button sizes are thumb-sized (48-62 layout units, against 25 for a standard face button), scaled by the panel's FC button size (70..130 %,
      *  100 % the screenshots' size); the layout unit is 1/135 inch, so they keep their physical size whatever the display. Each button also
@@ -384,6 +371,21 @@ final class TouchControls extends View {
         fcPlace(mid, FC_MID, w, h, u);
         fcPlace(low, FC_LOW, w, h, u);
         fcPlace(big, FC_BIG, w, h, u);
+        if (fcAttack) {
+            fcStyle(a, FC_C_RED, "\u2190 \u2192 \u2191 \u2193");      // SHOOT: fake shot L/R, finesse down, chip up
+            fcStyle(mid, FC_C_BLUE, "\u2191 \u2192 \u2193 \u2190");   // THROUGH: lobbed up, precision right, driven down, lofted left
+            fcStyle(low, FC_C_GREEN, "\u2191 \u2192 \u2193 \u2190");  // PASS: cross up, driven right, lofted down, pass and go left
+            fcStyle(big, FC_C_AMBER, "\u2197");                     // SPRINT+SKILL: any swipe is a skill move
+        } else {
+            fcStyle(a, FC_C_RED, "");                              // SLIDE: plain press, no swipe
+            fcStyle(mid, FC_C_ORANGE, "\u2193");                    // 2ND DEF: GK rush down
+            fcStyle(low, FC_C_TEAL, "\u2190 \u2192 \u2191 \u2193");  // SWITCH: flick toward that player
+            fcStyle(big, FC_C_AMBER, "\u2192");                     // SPRINT & TACKLE: standing tackle right
+        }
+        // The goalkeeper dive button, above the top-right button (SHOOT / SLIDE): in both sets, for penalties — a swipe flicks the right stick that way (a dive), a tap stays central (it sends no Switch button)
+        int dive = add(BUTTON, 0, 0, SHAPE_ROUND, ax, ay - 2.6f * rMed, rMed, "DIVE");
+        fcPlace(dive, FC_DIVE, w, h, u);
+        fcStyle(dive, FC_C_PURPLE, "\u2190 \u2192 \u2191 \u2193");   // DIVE: a dive in the swipe's direction
         // The pause button (+), top centre right of the set toggle (layout() puts the toggle at w/2 + 64u, y 24u): a plain tap, no gestures
         float pr = 20 * d * fcScale;
         int plus = add(BUTTON, PLUS, 0, SHAPE_ROUND, w / 2f + (64 + 14 + 14) * u + pr, 24 * u, pr, "+");
@@ -416,6 +418,12 @@ final class TouchControls extends View {
         fcB = add(BUTTON, B, 0, SHAPE_ROUND, hx - 0.4f * w, -0.5f * h, hr, "");
         fcRs = add(STICK, 0, 1, SHAPE_ROUND, hx - 0.5f * w, -0.5f * h, hr, "");
         for (int k : new int[] {fcR, fcL, fcX, fcY, fcB, fcRs}) if (k >= 0) fcHidden[k] = true;
+    }
+
+    /** An FC action button's look: its fill color and the swipe arrows drawn inside it (they belong to the action, so they flip with the set) */
+    private void fcStyle(int ctl, int color, String arrows) {
+        if (ctl < 0) return;
+        fcColor[ctl] = color; fcArrow[ctl] = arrows;
     }
 
     /** An FC button's place, with the user's drag offset from the layout editor (layout units, kept per screen shape), kept inside the view */
@@ -462,7 +470,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        for (int k = 0; k < 7; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
+        for (int k = 0; k < 8; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -475,7 +483,7 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
-        for (int k = 0; k < 7; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_DPAD)
+        for (int k = 0; k < 8; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_DIVE)
             String[] w = prefs().getString("fc" + k + "@" + prof, "0 0").split(" ");
             try { fdx[k] = Float.parseFloat(w[0]); fdy[k] = Float.parseFloat(w[1]); }
             catch (RuntimeException e) { fdx[k] = 0; fdy[k] = 0; }
@@ -485,7 +493,7 @@ final class TouchControls extends View {
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        for (int k = 0; k < 7; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
+        for (int k = 0; k < 8; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -766,19 +774,18 @@ final class TouchControls extends View {
         return true;
     }
 
-    /** A finger down in FC mode: the left stick and the holds go straight to the host; PASS and THROUGH wait (their tap may be the first of a double-tap) */
+    /** A finger down in FC mode: every button's press goes straight to the host at once (no double-tap window any more: PASS and THROUGH both respond instantly) */
     private void fcDown(int id, float x, float y) {
         int ctl = fcHit(x, y);
         if (ctl < 0) { send(MotionEvent.ACTION_DOWN, id, x, y); return; }   // the game's touchscreen
         if (fcTracked(ctl)) { send(MotionEvent.ACTION_DOWN, id, x, y); return; }   // one pointer per control: the host ignores the second
         int s = fcSlot();
         if (s < 0) { send(MotionEvent.ACTION_DOWN, id, x, y); return; }   // no free slot: pass it on, untracked
-        fcPid[s] = id; fcCtl[s] = ctl; fcX0[s] = x; fcY0[s] = y; fcLX[s] = x; fcLY[s] = y; fcT0[s] = System.currentTimeMillis();
+        fcPid[s] = id; fcCtl[s] = ctl; fcX0[s] = x; fcY0[s] = y; fcLX[s] = x; fcLY[s] = y;
         fcSent[s] = false; fcFired[s] = false; fcReleased[s] = false;
         int role = fcRole[ctl];
         if (role == FC_LS) { send(MotionEvent.ACTION_DOWN, id, x, y); fcSent[s] = true; return; }
-        if ((role == FC_MID || role == FC_LOW) && fcAttack) return;   // THROUGH / PASS (attack): the tap waits for the double-tap window
-        send(MotionEvent.ACTION_DOWN, id, x, y);   // a hold or a plain tap: the press starts at once
+        send(MotionEvent.ACTION_DOWN, id, x, y);   // every button: the press starts at once, no waiting
         fcSent[s] = true;
     }
 
@@ -804,22 +811,7 @@ final class TouchControls extends View {
         if (fcReleased[s]) { fcDrop(s); return; }   // the gesture already let go in the host
         if (fcSent[s]) { send(MotionEvent.ACTION_UP, id, x, y); fcDrop(s); if (fcRole[ctl] == FC_LR) fcLrMaybeHide(); return; }
         if (fcFired[s]) { fcDrop(s); return; }   // a swipe already acted for this touch
-        // PASS / THROUGH (attack): the tap waited for the double-tap window
-        long dt = System.currentTimeMillis() - fcT0[s];
-        float dx = x - fcX0[s], dy = y - fcY0[s];
-        float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
-        if (dt <= FC_TAP_MAX_MS && dx * dx + dy * dy < min * min) {
-            if (fcPendCtl == ctl && System.currentTimeMillis() - fcPendUp <= FC_DOUBLE_MS) {
-                removeCallbacks(fcPendRun); fcPendCtl = -1;   // the second tap: the double-tap action, not two singles
-                // PASS: a short, slightly elevated pass — L+B brief. THROUGH: the same, longer and stronger — L+Y brief.
-                // Both are working mappings, VERIFY by testing: the elevation and the length are the game's, not the overlay's.
-                fcDoubleTap(s, fcL, ctl);
-            } else {
-                fcPendCtl = ctl; fcPendUp = System.currentTimeMillis();
-                postDelayed(fcPendRun, FC_DOUBLE_MS);
-            }
-        }
-        fcDrop(s);
+        fcDrop(s);   // a tap that was never sent (no button waits any more: every press goes out at once)
     }
 
     /** A swipe past the threshold on a button: the direction picks the scripted action (SPEC.md). The swipe fires once per touch. */
@@ -833,10 +825,14 @@ final class TouchControls extends View {
             else fcCombo(s, fcL, ctl);                   // chip: L+A
         } else if (role == FC_LOW && fcAttack) {
             if (up) fcTapCtl(s, fcX);                    // cross: X
-            else fcCombo(s, fcR, ctl);                   // driven pass: R+B
+            else if (right) fcCombo(s, fcR, ctl);        // driven ground pass: R+B
+            else if (down) fcDoublePress(s, ctl);        // lofted ground pass: B twice, scripted (not a user double-tap) — VERIFY by testing
+            else fcCombo(s, fcL, ctl);                   // pass and go: L+B
         } else if (role == FC_MID && fcAttack) {
-            if (up) fcCombo(s, fcL, ctl);                // through lob: L+Y
-            else fcTapSingle(s);                         // any other swipe is a plain through ball
+            if (up) fcCombo(s, fcL, ctl);                // lobbed through: L+Y
+            else if (right) fcCombo(s, fcR, ctl);        // precision / threaded through: R+Y
+            else if (down) fcCombo2(s, fcL, fcR, ctl);   // driven through: L+R+Y, three buttons at once — VERIFY by testing
+            else fcDoublePress(s, ctl);                  // lofted through: Y twice, scripted (not a user double-tap) — VERIFY by testing
         } else if (role == FC_MID) {
             if (down) fcGkRush(s);                       // 2ND DEF down: the keeper comes out
         } else if (role == FC_LOW) {
@@ -845,6 +841,8 @@ final class TouchControls extends View {
             fcSkill(s);                                  // SPRINT: any swipe is a random skill move (R stays held by the finger)
         } else if (role == FC_BIG) {
             if (right) fcTapCtl(s, fcB);                 // SPRINT & TACKLE right: a standing foot-stretch tackle — a B tap, a working mapping, VERIFY by testing (the user said "like A" but described a foot-stretch, not a full slide)
+        } else if (role == FC_DIVE) {
+            fcFlick(s, dx, dy);                         // DIVE: the right stick flicks that way (a dive); a tap with no swipe stays central
         }
         // SLIDE (defense) has no swipe: the tap completes on the finger's lift
     }
@@ -891,25 +889,30 @@ final class TouchControls extends View {
         }, 1);
     }
 
-    /** A swipe with no action of its own (THROUGH sideways or down): the plain tap it interrupted */
-    private void fcTapSingle(int s) {
-        int ctl = fcCtl[s];
-        if (fcPendCtl == ctl) { removeCallbacks(fcPendRun); fcPendCtl = -1; }
+    /** A button pressed twice in a row (lofted ground pass B+B, lofted through Y+Y): the real pointer lets go, then the button taps twice with a short gap so the game sees two presses, not one long hold. This is the fork pressing twice — not a user double-tap, so there is no delay. VERIFY by testing. */
+    private void fcDoublePress(int s, int btn) {
+        if (btn < 0) return;
+        fcRelease(s);
         fcPlay(new int[][] {
-            {0, 0, MotionEvent.ACTION_DOWN, ctl, 0, 0},
-            {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, ctl, 0, 0},
+            {0, 0, MotionEvent.ACTION_DOWN, btn, 0, 0},
+            {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, btn, 0, 0},
+            {50, 0, MotionEvent.ACTION_DOWN, btn, 0, 0},
+            {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, btn, 0, 0},
         }, 1);
     }
 
-    /** A double-tap: the modifier held with the button, briefly (PASS L+B, THROUGH L+Y — both working mappings, VERIFY by testing) */
-    private void fcDoubleTap(int s, int mod, int btn) {
-        if (mod < 0 || btn < 0) return;
+    /** Two modifiers held with a button (driven through L+R+Y): the real pointer lets go, both modifiers go down, the button taps, both modifiers let go. VERIFY by testing (three buttons at once). */
+    private void fcCombo2(int s, int mod1, int mod2, int btn) {
+        if (mod1 < 0 || mod2 < 0 || btn < 0) return;
+        fcRelease(s);
         fcPlay(new int[][] {
-            {0, 0, MotionEvent.ACTION_DOWN, mod, 0, 0},
-            {0, 1, MotionEvent.ACTION_DOWN, btn, 0, 0},
-            {FC_DOUBLE_HOLD_MS, 1, MotionEvent.ACTION_UP, btn, 0, 0},
-            {0, 0, MotionEvent.ACTION_UP, mod, 0, 0},
-        }, 2);
+            {0, 0, MotionEvent.ACTION_DOWN, mod1, 0, 0},
+            {0, 1, MotionEvent.ACTION_DOWN, mod2, 0, 0},
+            {0, 2, MotionEvent.ACTION_DOWN, btn, 0, 0},
+            {FC_SEQ_HOLD_MS, 2, MotionEvent.ACTION_UP, btn, 0, 0},
+            {0, 1, MotionEvent.ACTION_UP, mod2, 0, 0},
+            {0, 0, MotionEvent.ACTION_UP, mod1, 0, 0},
+        }, 3);
     }
 
     /** SWITCH swiped: the right stick flicks that way (the real pointer lets go of L first, so the flick alone switches) */
@@ -1047,9 +1050,10 @@ final class TouchControls extends View {
         if (fcMobile && fcOn) drawFcQrTrig(c);
     }
 
-    /** The attack / defense toggle (top centre, right of the show / hide button): a small circle reading ATK or DEF */
+    /** The attack / defense toggle (top centre, right of the show / hide button): a small circle reading ATK or DEF, green on attack, red on defense */
     private void drawFcToggle(Canvas c) {
-        fill.setColor(Color.argb(alpha(0.35f), 0, 0, 0));
+        int tc = fcAttack ? FC_C_GREEN : FC_C_RED;
+        fill.setColor(Color.argb(alpha(0.55f), Color.red(tc), Color.green(tc), Color.blue(tc)));
         c.drawCircle(fcTx, fcTy, fcTr, fill);
         line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
         c.drawCircle(fcTx, fcTy, fcTr, line);
@@ -1102,7 +1106,10 @@ final class TouchControls extends View {
         for (int i = 0; i < n; i++) {
             if (fcHidden[i]) continue;   // a helper: drawn nowhere, pressed only by a scripted gesture
             boolean held = pressed[i] != 0;
-            fill.setColor(held ? Color.argb(alpha(0.55f), 255, 255, 255) : Color.argb(alpha(0.35f), 0, 0, 0));
+            int fc = fcColor[i];
+            if (held) fill.setColor(Color.argb(alpha(0.55f), 255, 255, 255));   // held: bright toward white, as the standard buttons
+            else if (fc != 0) fill.setColor(Color.argb(alpha(0.55f), Color.red(fc), Color.green(fc), Color.blue(fc)));   // an FC action button: its own color, readable over the game
+            else fill.setColor(Color.argb(alpha(0.35f), 0, 0, 0));
             line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
             if (kind[i] == STICK) drawStick(c, i);
             else if (kind[i] == DPAD) drawDpad(c, i);
@@ -1118,13 +1125,20 @@ final class TouchControls extends View {
                 text.setColor(held ? Color.argb(alpha(1f), 0, 0, 0) : Color.argb(alpha(1f), 255, 255, 255));
                 // A label in lines ("SPRINT\n& TACKLE"), shrunk until its longest line fits the circle
                 String[] lines = label[i].split("\n", -1);
+                boolean arrows = fcArrow[i] != null && !fcArrow[i].isEmpty();
                 float ts = r[i] * (label[i].length() > 1 ? 0.72f : 0.95f);
+                if (arrows) ts *= 0.8f;   // make room for the arrow row below the label
                 text.setTextSize(ts);
                 float widest = 0; for (String ln : lines) widest = Math.max(widest, text.measureText(ln));
                 while (widest > r[i] * 1.7f && ts > r[i] * 0.3f) { ts *= 0.9f; text.setTextSize(ts); widest = 0; for (String ln : lines) widest = Math.max(widest, text.measureText(ln)); }
+                float lift = arrows ? r[i] * 0.22f : 0;   // lift the label so the arrows fit below it
                 for (int k = 0; k < lines.length; k++) {
-                    float yy = cy[i] + (k - (lines.length - 1) / 2f) * ts * 1.15f - (text.descent() + text.ascent()) / 2;
+                    float yy = cy[i] + (k - (lines.length - 1) / 2f) * ts * 1.15f - (text.descent() + text.ascent()) / 2 - lift;
                     c.drawText(lines[k], cx[i], yy, text);
+                }
+                if (arrows) {   // the swipe arrows, small and white, in a row below the label (the label's own color when held, so they stay visible)
+                    text.setTextSize(r[i] * 0.32f);
+                    c.drawText(fcArrow[i], cx[i], cy[i] + r[i] * 0.58f - (text.descent() + text.ascent()) / 2, text);
                 }
             }
         }
