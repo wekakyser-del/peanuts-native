@@ -52,19 +52,19 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
-    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_TOGGLE = 10, FC_FINESSE = 11, FC_POWER = 12, FC_X = 13, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the dribble button, hold R, the ATK / DEF toggle, the separate finesse and power-shot buttons, the menu X button); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_X (size 14)
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_TOGGLE = 10, FC_FINESSE = 11, FC_POWER = 12, FC_X = 13, FC_RUN = 14, FC_CLEAR = 15, FC_HEAD = 16, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the dribble button, hold R, the ATK / DEF toggle, the separate finesse and power-shot buttons, the menu X button, the separate forward-run button, the defense clearance button, the defense header button); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_HEAD (size 17)
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
     private static final int FC_POWER_MS = 800;   // the SHOOT hold that arms the power shot (the charge ring fills over this long)
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (chip, driven pass, lob) holds
-    private static final int FC_RUN_TAP_MS = 250;   // the forward-run trigger tap (THROUGH right): a clean L tap, long enough for the game to register it as a run trigger (150 ms was too short — nobody ran)
+    private static final int FC_RUN_TAP_MS = 250;   // the forward-run trigger tap (the RUN button): a clean L tap, long enough for the game to register it as a run trigger (150 ms was too short — nobody ran)
     private static final int FC_FINESSE_LEAD_MS = 60;   // the finesse modifier R leads A by this long, so the game registers it before the shot
     private static final int FC_FINESSE_HOLD_MS = 280;   // the finesse shot holds this long, so it has the power to lift and curl (the generic 120 ms hold is a weak low shot that stays on the ground)
     private static final int FC_POWER_RELEASE_MS = 80;   // after an armed power shot fires (A released), L+R let go this much later, once the game has sampled the Power Shot
     private static final int FC_FLICK_MS = 90;       // a scripted stick flick's travel time
     private static final int FC_GK_MAX_MS = 2000;    // the goalkeeper rush holds Y at most this long (the finger's lift ends it sooner)
     private static final int FC_LR_SHOW_MS = 5000;  // the quick L / R pair hides this long after the trigger, unless a button is held
-    private static final int FC_C_RED = 0xFFE53935, FC_C_GREEN = 0xFF43A047, FC_C_BLUE = 0xFF1E88E5, FC_C_AMBER = 0xFFF9A825, FC_C_ORANGE = 0xFFFB8C00, FC_C_TEAL = 0xFF00897B, FC_C_PURPLE = 0xFF7B1FA2, FC_C_PINK = 0xFFD81B60;   // the FC action buttons' fills, FC Mobile style (SHOOT/SLIDE red, PASS green, THROUGH blue, SPRINT amber, 2ND DEF orange, SWITCH teal, DIVE purple, DRIBBLE pink); the ATK/DEF toggle is green on attack, red on defense
+    private static final int FC_C_RED = 0xFFE53935, FC_C_GREEN = 0xFF43A047, FC_C_BLUE = 0xFF1E88E5, FC_C_AMBER = 0xFFF9A825, FC_C_ORANGE = 0xFFFB8C00, FC_C_TEAL = 0xFF00897B, FC_C_PURPLE = 0xFF7B1FA2, FC_C_PINK = 0xFFD81B60, FC_C_YELLOW = 0xFFFFCA28;   // the FC action buttons' fills, FC Mobile style (SHOOT/SLIDE red, PASS green, THROUGH blue, SPRINT amber, 2ND DEF orange, SWITCH teal, DIVE purple, DRIBBLE pink, RUN blue, CLEAR orange, HEAD yellow); the ATK/DEF toggle is green on attack, red on defense
 
     private final boolean input;   // the host takes touches (nxhost_input_touch)
     private SharedPreferences prefs() { return Prefs.open(getContext(), "touch_controls"); }   // read again when the other process wrote it (Prefs.open)
@@ -122,7 +122,7 @@ final class TouchControls extends View {
     private boolean fcMobile;   // this game is FC 27: the FC Mobile overlay instead of the 6-group one
     private boolean fcAttack = true;   // the set showing now (kept per title)
     private boolean fcOn = true;   // the FC Mobile overlay is on (the panel's "FC Mobile buttons" switch); off: the standard 6-group layout, for menus
-    private final float[] fdx = new float[14], fdy = new float[14];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size 14 for roles FC_LS..FC_X (the v2 code had size 8 with FC_DIVE = 8, so fcPlace(dive, FC_DIVE, …) read fdx[8] out of bounds — fixed here)
+    private final float[] fdx = new float[17], fdy = new float[17];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size 17 for roles FC_LS..FC_HEAD (the v2 code had size 8 with FC_DIVE = 8, so fcPlace(dive, FC_DIVE, …) read fdx[8] out of bounds — fixed here)
     private int fcDragCtl = -1;   // the FC control the editor is dragging, -1 none
     private boolean fcDragToggle = false;   // the editor is dragging the ATK / DEF toggle (it is not a control, so it has its own drag flag, not fcDragCtl)
     private final boolean[] fcHidden = new boolean[MAX];   // a control no real touch reaches (a helper the gestures press)
@@ -141,7 +141,7 @@ final class TouchControls extends View {
     // comes back. The real finger's lift ends it normally (fcUp), so it can never stick.
     private int fcStickSaveId = -1;   // the real pointer id holding the left stick across a flip, -1 none
     private float fcStickSaveX, fcStickSaveY, fcStickSaveX0, fcStickSaveY0;   // where that finger is / went down
-    // The THROUGH right-arrow run trigger: a dedicated L tap (250 ms), not fcPlay — its UP is never skipped by a generation change, so L can never
+    // The RUN button's forward-run trigger: a dedicated L tap (250 ms), not fcPlay — its UP is never skipped by a generation change, so L can never
     // stick down and turn every later Y press into a lob. A button pressed during the tap ends it first (fcRunEnd in fcDown), so the press is clean.
     private int fcRunSyn = -1;   // the synthetic pointer slot holding L for the run trigger, -1 none
     private final Runnable fcRunUp = new Runnable() {
@@ -423,7 +423,7 @@ final class TouchControls extends View {
      *  top centre and a tactics D-pad below the left stick, plus the hidden helpers the scripted gestures press (R, L, X, Y, a second B, the right
      *  stick) far off the view. The quick L / R buttons sit at the top centre left of the show / hide button, but only while the trigger has shown
      *  them (fcLrShown). A purple DIVE button sits above the top-right button, in the defense set only (it is not in the attack set), for penalties: a swipe flicks the right stick that way
-     *  (a dive), a tap stays central. A pink DRIBBLE button sits two spacings left of SHOOT on the stick's row, in both sets: hold it (R) and move
+     *  (a dive), a tap stays central. A blue RUN button sits directly above THROUGH in the attack set only: a press triggers a forward run (a clean L tap, no pass — the game picks which teammate runs). An orange CLEAR button and a yellow HEAD button sit by SLIDE in the defense set only: CLEAR hoofs the ball far upfield (X, a lobbed clearance), HEAD heads it when it is in the air (A — the same Switch input as SLIDE; the game decides tackle vs header by ball height, so the button's value is its label and place for heading situations). A pink DRIBBLE button sits two spacings left of SHOOT on the stick's row, in both sets: hold it (R) and move
      *  with the left stick for controlled-sprint dribbling, a plain hold with no swipe. Positions follow the FC Mobile screenshots: the
      *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
      *  button sizes are thumb-sized (48-69 layout units, against 25 for a standard face button), scaled by the panel's FC button size (70..130 %,
@@ -462,7 +462,7 @@ final class TouchControls extends View {
         fcPlace(big, FC_BIG, w, h, u);
         if (fcAttack) {
             fcStyle(a, FC_C_RED, "\u2190 \u2192 \u2191 \u2193");      // SHOOT: fake shot L/R, finesse down, chip up
-            fcStyle(mid, FC_C_BLUE, "\u2191 \u2192 \u2193 \u2190");   // THROUGH: lobbed up, precision right + trigger run, driven down, lofted left
+            fcStyle(mid, FC_C_BLUE, "\u2191 \u2192 \u2193 \u2190");   // THROUGH: lobbed up, precision right, driven down, lofted left — the run trigger left THROUGH for its own RUN button (the L tap on THROUGH right combined with the Y press and made every through ball a lob), so no swipe here holds L alone any more; the tap is a clean ground through (Y only)
             fcStyle(low, FC_C_GREEN, "\u2191 \u2192 \u2193 \u2190");  // PASS: cross up, driven right, lofted down, pass and go left
             fcStyle(big, FC_C_AMBER, "\u2197");                     // SPRINT+SKILL: any swipe is a skill move
         } else {
@@ -476,6 +476,15 @@ final class TouchControls extends View {
             int dive = add(BUTTON, 0, 0, SHAPE_ROUND, ax, ay - 2.6f * rMed, rMed, "DIVE");
             fcPlace(dive, FC_DIVE, w, h, u);
             fcStyle(dive, FC_C_PURPLE, "\u2190 \u2192 \u2191 \u2193");   // DIVE: a dive in the swipe's direction
+            // The separate CLEAR and HEAD buttons (defense only, SMALL: 0.70x the main-button radius, like FINESSE/POWER). CLEAR sits up-left of SLIDE on the 45-degree diagonal, tight against it (0.20 radii clear, the same grouping as FINESSE to SHOOT): a press sends X, a lobbed clearance that hoofs the ball far upfield. HEAD sits directly LEFT of CLEAR on the same row (0.20 radii clear, a stacked pair with CLEAR): a press sends A, so when the ball is in the air the game makes the player jump and head it. HEAD is left of CLEAR, not below it as the preview showed — directly below CLEAR would overlap SLIDE by ~0.47 radii (HEAD's centre would be only 1.62 radii from SLIDE's against 2.10 of combined radius), while the left spot clears everything (SLIDE by 1.51, 2ND DEF by 1.09, DRIBBLE by 0.86). HEAD sends the same Switch input as SLIDE (A): the game decides tackle vs header by ball height, so the button's value is its label and place for heading situations (crosses, corners). Plain holds, no swipe, no arrows; the editor lets the user drag them.
+            float rSmall = 0.70f * rMed;   // small, clearly smaller than the main buttons (rMed)
+            float dClose = rShoot + rSmall + 0.20f * rMed;   // centre distance for a 0.20-radii edge gap to SLIDE
+            int clearBtn = add(BUTTON, X, 0, SHAPE_ROUND, ax - dClose * 0.7071f, ay - dClose * 0.7071f, rSmall, "CLEAR");
+            fcPlace(clearBtn, FC_CLEAR, w, h, u);
+            fcStyle(clearBtn, FC_C_ORANGE, "");   // CLEAR: X, a lobbed clearance, no swipe, no arrows
+            int headBtn = add(BUTTON, A, 0, SHAPE_ROUND, ax - dClose * 0.7071f - (rSmall + rSmall + 0.20f * rMed), ay - dClose * 0.7071f, rSmall, "HEAD");
+            fcPlace(headBtn, FC_HEAD, w, h, u);
+            fcStyle(headBtn, FC_C_YELLOW, "");   // HEAD: A, a header when the ball is in the air, no swipe, no arrows
         }
         // The separate FINESSE and POWER buttons (attack only, SMALL: 0.70x the main-button radius, so they read as secondary buttons, not main ones). Both sit tight against SHOOT, as part of the SHOOT group — the user said the v9 spots (up-left, 0.38 and 1.58 radii clear of SHOOT) were too far. POWER is directly above SHOOT, in the space DIVE vacated (DIVE is defense-only now); FINESSE is up-left of SHOOT on the 45-degree diagonal. Both are 0.20 radii clear of SHOOT's edge (centre distance rShoot + rSmall + 0.20 rMed). The spot directly left of SHOOT on its row would overlap THROUGH (THROUGH sits at ax - 2.6, ay + 1.1 radii, and a button there is only 1.14 radii from its centre against 1.70 radii of combined radius), so FINESSE takes the closest clean diagonal instead — 1.19 radii clear of THROUGH, 0.36 clear of POWER. Plain holds, no swipe, no arrows: FINESSE holds R on its own mask and presses A on SHOOT (a direct finesse shot), POWER holds L+R on its own mask and presses A on SHOOT (a direct Power Shot, no 800 ms ring wait — the ring did not produce a Power Shot in the user's test). Attack only: both are shooting actions. The editor lets the user drag them.
         if (fcAttack) {
@@ -487,6 +496,11 @@ final class TouchControls extends View {
             int fin = add(BUTTON, R, 0, SHAPE_ROUND, ax - dClose * 0.7071f, ay - dClose * 0.7071f, rSmall, "FINESSE");
             fcPlace(fin, FC_FINESSE, w, h, u);
             fcStyle(fin, FC_C_GREEN, "");   // FINESSE: R+A, no swipe, no arrows
+            // The separate RUN button (attack only, SMALL: 0.70x the main-button radius, like FINESSE/POWER). It sits directly above THROUGH, tight against it (0.20 radii clear, the same grouping as POWER above SHOOT): a press triggers a forward run ONLY — a clean 250 ms L tap, no pass is played, the user decides the pass himself afterwards. The run trigger lived on THROUGH swiped right before, but its L tap combined with the Y press and made every through ball a lob (L+Y), so it moved to its own button: THROUGH no longer holds L alone on any swipe, and its tap is a clean ground through. The game picks which teammate runs (FC's AI takes the best-positioned one); the button only sends the L trigger. Its mask is 0 (like DIVE): the real finger sends nothing, the synthetic L tap does the work. Plain hold, no swipe, no arrows; the editor lets the user drag it. It sits ~0.12 radii close to FINESSE on the diagonal — the overlap is a thin lens and fcHit picks the nearer centre, and the editor lets the user move it.
+            float dRun = rMed + rSmall + 0.20f * rMed;   // centre distance for a 0.20-radii edge gap to THROUGH
+            int runBtn = add(BUTTON, 0, 0, SHAPE_ROUND, mx, my - dRun, rSmall, "RUN");
+            fcPlace(runBtn, FC_RUN, w, h, u);
+            fcStyle(runBtn, FC_C_BLUE, "");   // RUN: a forward-run trigger (L tap), no swipe, no arrows
         }
         // The dribble button (hold R + left stick): in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, DIVE 5.8 in defense (DIVE is defense-only now), and the stick and the tactics D-pad are far to the left. It is a plain hold (no swipe, no arrows), draggable in the editor (role FC_DRIBBLE). It holds R only, standalone, for controlled-sprint dribbling with the left stick — it does NOT shoot and it does NOT finesse (the finesse shot is SHOOT swiped down, R+A). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants.
         int drib = add(BUTTON, R, 0, SHAPE_ROUND, ax - 5.2f * rMed, ay, rMed, "DRIBBLE");
@@ -580,7 +594,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        for (int k = 0; k < 14; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
+        for (int k = 0; k < 17; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -593,7 +607,7 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
-        for (int k = 0; k < 14; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_X)
+        for (int k = 0; k < 17; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_HEAD)
             String[] w = prefs().getString("fc" + k + "@" + prof, "0 0").split(" ");
             try { fdx[k] = Float.parseFloat(w[0]); fdy[k] = Float.parseFloat(w[1]); }
             catch (RuntimeException e) { fdx[k] = 0; fdy[k] = 0; }
@@ -603,7 +617,7 @@ final class TouchControls extends View {
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        for (int k = 0; k < 14; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
+        for (int k = 0; k < 17; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -918,6 +932,7 @@ final class TouchControls extends View {
         if (role == FC_BIG && !fcAttack) fcTackleStart(s);   // defense SPRINT & TACKLE: the finger holds R (a fast sprint) and B taps once on the press (one standing-tackle lunge)
         if (role == FC_FINESSE) fcFinesseStart(s);   // FINESSE: the finger holds R (the button's own mask) and A goes down on SHOOT — a direct finesse shot, no swipe, no ring
         if (role == FC_POWER) fcPowerBtnStart(s);   // POWER: the finger holds L+R (the button's own mask) and A goes down on SHOOT — a direct Power Shot, no 800 ms wait
+        if (role == FC_RUN) fcRunTrigger(s);   // RUN: the forward-run trigger ONLY — a clean 250 ms L tap, no pass; the finger's own press sends nothing (the button's mask is 0), the synthetic L tap does the work
     }
 
     private void fcMove(int id, float x, float y) {
@@ -927,7 +942,7 @@ final class TouchControls extends View {
         int ctl = fcCtl[s];
         if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_MOVE, id, x, y); return; }
         if (fcSent[s] && !fcReleased[s]) send(MotionEvent.ACTION_MOVE, id, x, y);   // a hold's moves go on; a taken-over pointer's do not
-        if (fcRole[ctl] == FC_LR || fcRole[ctl] == FC_DRIBBLE || fcRole[ctl] == FC_FINESSE || fcRole[ctl] == FC_POWER || fcRole[ctl] == FC_X) return;   // the quick L / R buttons, DRIBBLE, FINESSE, POWER and X are plain holds, no swipe: a slide must not mark the touch fired, or the lift would drop it without an UP and strand the input
+        if (fcRole[ctl] == FC_LR || fcRole[ctl] == FC_DRIBBLE || fcRole[ctl] == FC_FINESSE || fcRole[ctl] == FC_POWER || fcRole[ctl] == FC_X || fcRole[ctl] == FC_RUN || fcRole[ctl] == FC_CLEAR || fcRole[ctl] == FC_HEAD) return;   // the quick L / R buttons, DRIBBLE, FINESSE, POWER, X, RUN, CLEAR and HEAD are plain holds, no swipe: a slide must not mark the touch fired, or the lift would drop it without an UP and strand the input
         if (fcFired[s] || fcReleased[s]) return;
         float dx = x - fcX0[s], dy = y - fcY0[s];
         float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
@@ -970,7 +985,7 @@ final class TouchControls extends View {
             else fcCombo(s, fcL, ctl);                   // pass and go: L+B
         } else if (role == FC_MID && fcAttack) {
             if (up) fcCombo(s, fcL, ctl);                // lobbed through: L+Y
-            else if (right) fcThroughRun(s);        // forward run ONLY: a clean L tap, then nothing — no pass is played automatically; the user presses THROUGH himself (tap = through ball) if he wants to play the pass — VERIFY by testing
+            else if (right) fcCombo(s, fcR, ctl);        // precision through: R+Y — the forward run left THROUGH for its own RUN button (the L tap on THROUGH right combined with the Y press and made every through ball a lob), so right is a clean through variation again, with no L in it
             else if (down) fcCombo2(s, fcL, fcR, ctl);   // driven through: L+R+Y, three buttons at once — VERIFY by testing
             else fcDoublePress(s, ctl);                  // lofted through: Y twice, scripted (not a user double-tap) — VERIFY by testing
         } else if (role == FC_MID) {
@@ -1177,8 +1192,8 @@ final class TouchControls extends View {
         }, 3);
     }
 
-    /** THROUGH swiped right: the forward run ONLY — a clean 250 ms L tap, then nothing. No pass is played automatically: the user decides after the run starts, pressing THROUGH himself (tap = through ball) or PASS or any other button if he wants to play the pass, or playing nothing at all. The tap is 250 ms (150 ms was too short — nobody ran) and it is a dedicated mechanism, not fcPlay: its UP is never skipped by a generation change, so L can never stick down and turn every later Y press into a lob. If the user presses a button during the tap, L goes up FIRST (fcRunEnd in fcDown), so the press is clean — the press is never delayed or dropped. VERIFY by testing that a teammate runs forward and NO pass is played automatically, and that a THROUGH tap after the run is a clean ground through, not a lob. */
-    private void fcThroughRun(int s) {
+    /** The RUN button pressed: the forward run ONLY — a clean 250 ms L tap, then nothing. No pass is played automatically: the user decides after the run starts, pressing THROUGH himself (tap = a clean ground through ball) or PASS or any other button if he wants to play the pass, or playing nothing at all. The tap is 250 ms (150 ms was too short — nobody ran) and it is a dedicated mechanism, not fcPlay: its UP is never skipped by a generation change, so L can never stick down and turn every later Y press into a lob. If the user presses a button during the tap, L goes up FIRST (fcRunEnd in fcDown), so the press is clean — the press is never delayed or dropped. The game picks which teammate runs (FC's AI takes the best-positioned one); the button only sends the L trigger. VERIFY by testing that a teammate runs forward and NO pass is played automatically, and that a THROUGH tap after the run is a clean ground through, not a lob. */
+    private void fcRunTrigger(int s) {
         if (fcL < 0) return;
         fcRelease(s);
         fcRunEnd();   // a previous run trigger still in flight: end it first (don't stack two L taps)
