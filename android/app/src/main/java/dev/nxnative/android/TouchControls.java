@@ -51,7 +51,6 @@ final class TouchControls extends View {
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
     private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons); FC_LR is fixed, so it has no drag offset and the fdx/fdy arrays stay size 7
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
-    private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_TAP_MAX_MS = 350;    // a tap ends this soon after it starts
     private static final int FC_DOUBLE_MS = 250;     // the second tap of a double-tap lands within this of the first tap's end (PASS and THROUGH pay this delay on every single tap: the first tap cannot go out until the window closes)
     private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
