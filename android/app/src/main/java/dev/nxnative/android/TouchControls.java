@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -49,14 +50,15 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
-    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_DIVE (size 8)
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the strafe-dribble button); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_DRIBBLE (size 10)
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
+    private static final int FC_POWER_MS = 800;   // the SHOOT hold that arms the power shot (the charge ring fills over this long)
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (finesse, chip, driven pass, lob) holds
     private static final int FC_FLICK_MS = 90;       // a scripted stick flick's travel time
     private static final int FC_GK_MAX_MS = 2000;    // the goalkeeper rush holds Y at most this long (the finger's lift ends it sooner)
     private static final int FC_LR_SHOW_MS = 5000;  // the quick L / R pair hides this long after the trigger, unless a button is held
-    private static final int FC_C_RED = 0xFFE53935, FC_C_GREEN = 0xFF43A047, FC_C_BLUE = 0xFF1E88E5, FC_C_AMBER = 0xFFF9A825, FC_C_ORANGE = 0xFFFB8C00, FC_C_TEAL = 0xFF00897B, FC_C_PURPLE = 0xFF7B1FA2;   // the FC action buttons' fills, FC Mobile style (SHOOT/SLIDE red, PASS green, THROUGH blue, SPRINT amber, 2ND DEF orange, SWITCH teal, DIVE purple); the ATK/DEF toggle is green on attack, red on defense
+    private static final int FC_C_RED = 0xFFE53935, FC_C_GREEN = 0xFF43A047, FC_C_BLUE = 0xFF1E88E5, FC_C_AMBER = 0xFFF9A825, FC_C_ORANGE = 0xFFFB8C00, FC_C_TEAL = 0xFF00897B, FC_C_PURPLE = 0xFF7B1FA2, FC_C_PINK = 0xFFD81B60;   // the FC action buttons' fills, FC Mobile style (SHOOT/SLIDE red, PASS green, THROUGH blue, SPRINT amber, 2ND DEF orange, SWITCH teal, DIVE purple, DRIBBLE pink); the ATK/DEF toggle is green on attack, red on defense
 
     private final boolean input;   // the host takes touches (nxhost_input_touch)
     private SharedPreferences prefs() { return Prefs.open(getContext(), "touch_controls"); }   // read again when the other process wrote it (Prefs.open)
@@ -114,7 +116,7 @@ final class TouchControls extends View {
     private boolean fcMobile;   // this game is FC 27: the FC Mobile overlay instead of the 6-group one
     private boolean fcAttack = true;   // the set showing now (kept per title)
     private boolean fcOn = true;   // the FC Mobile overlay is on (the panel's "FC Mobile buttons" switch); off: the standard 6-group layout, for menus
-    private final float[] fdx = new float[8], fdy = new float[8];   // an FC button's drag offset, layout units, kept per screen shape (the editor)
+    private final float[] fdx = new float[10], fdy = new float[10];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size 10 for roles FC_LS..FC_DRIBBLE (the v2 code had size 8 with FC_DIVE = 8, so fcPlace(dive, FC_DIVE, …) read fdx[8] out of bounds — fixed here)
     private int fcDragCtl = -1;   // the FC control the editor is dragging, -1 none
     private final boolean[] fcHidden = new boolean[MAX];   // a control no real touch reaches (a helper the gestures press)
     private final int[] fcRole = new int[MAX];   // FC_LS / FC_A / FC_MID / FC_LOW / FC_BIG, FC_NONE for a helper
@@ -123,6 +125,23 @@ final class TouchControls extends View {
     private int fcLs = -1, fcR = -1, fcL = -1, fcX = -1, fcY = -1, fcB = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers
     private float fcTx, fcTy, fcTr;   // the attack / defense toggle
     private int fcToggleId = -1;
+    private float fcTogX0, fcTogY0;   // where the toggle's finger went down (a left / right swipe past the threshold flips the set at once)
+    private boolean fcTogFlipped;   // the toggle already flipped on this touch's swipe (so the lift does not flip it again)
+    // The power shot on SHOOT (a long press, 800 ms): the press goes out at once (A starts charging) and a ring fills; at 800 ms it arms (L and R held too, L+R+A) and the button glows; the lift fires it. No cancel after arming: the ring is the warning.
+    private int fcPowerSlot = -1;   // the tracked-pointer slot holding SHOOT for a power shot, -1 none
+    private long fcPowerT0;   // when that finger went down (uptimeMillis)
+    private boolean fcPowerArmed;   // the ring filled: L and R are held, the lift fires the power shot
+    private int fcPowerSyn = -1;   // the synthetic-pointer block holding L and R while armed (2 consecutive slots), -1 none
+    private final Runnable fcPowerTick = () -> {
+        if (fcPowerSlot < 0 || fcPowerArmed) return;
+        if (SystemClock.uptimeMillis() - fcPowerT0 >= FC_POWER_MS) {
+            fcPowerArm();
+            if (!fcPowerArmed) postDelayed(fcPowerTick, 100);   // no synthetic pointer free yet: try again shortly (the lift still ends it)
+            return;
+        }
+        invalidate();   // the ring animates
+        postDelayed(fcPowerTick, 50);
+    };
     // The quick L / R buttons (plain L and R for menus: tab switching, change player, teammate press): hidden until the trigger shows them
     private boolean fcLrShown;
     private int fcQuickL = -1, fcQuickR = -1;   // the quick buttons' indices (visible), not the fcL / fcR helpers the gestures press
@@ -142,6 +161,7 @@ final class TouchControls extends View {
     private final java.util.Random fcRnd = new java.util.Random();
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);   // the power-shot charge ring (a stroked arc around SHOOT, its own paint so the button outlines keep their width)
     private final Path path = new Path();
     private final RectF rect = new RectF();
 
@@ -154,6 +174,7 @@ final class TouchControls extends View {
         haptics = prefs().getBoolean("haptics", true);
         shown = prefs().getBoolean("shown", true);
         line.setStyle(Paint.Style.STROKE);
+        ring.setStyle(Paint.Style.STROKE);
         text.setTextAlign(Paint.Align.CENTER);
         text.setFakeBoldText(true);
         setHapticFeedbackEnabled(true);
@@ -183,9 +204,10 @@ final class TouchControls extends View {
         Native.note("on-screen controls: FC Mobile buttons " + (on ? "on (FC 27)" : "off"));
     }
 
-    /** A set flip, a cancel or the mode going off stops every gesture in flight: the goalkeeper rush, the scripted sequences */
+    /** A set flip, a cancel or the mode going off stops every gesture in flight: the goalkeeper rush, the power shot, the scripted sequences */
     private void fcResetGestures() {
         fcGkEnd();
+        fcPowerStop();   // a power-shot hold ends too (its modifiers must not stay held)
         fcSeq++;
         Arrays.fill(fcPid, -1); Arrays.fill(fcCtl, -1);
         Arrays.fill(fcSent, false); Arrays.fill(fcFired, false); Arrays.fill(fcReleased, false);
@@ -318,7 +340,7 @@ final class TouchControls extends View {
                 }
         groups(w, h, u);
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
-        if (fcMobile && fcOn) { fcTr = 14 * u; fcTx = tx + 5 * tr + fcTr; fcTy = ty; }   // the set toggle, right of the show / hide button
+        if (fcMobile && fcOn) { fcTr = 21 * u; fcTx = tx + 5 * tr + fcTr; fcTy = ty; }   // the set toggle, right of the show / hide button: 50 % bigger than before (14u → 21u) so a swipe on it is easy to land
         if (fcMobile && fcOn) { fcQTr = 14 * u; fcQTx = tx - 110 * u; fcQTy = ty; }   // the L / R trigger, left of the show / hide button (the quick buttons flank it)
         // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
         float[] f = new float[n * 6];
@@ -340,7 +362,8 @@ final class TouchControls extends View {
      *  top centre and a tactics D-pad below the left stick, plus the hidden helpers the scripted gestures press (R, L, X, Y, a second B, the right
      *  stick) far off the view. The quick L / R buttons sit at the top centre left of the show / hide button, but only while the trigger has shown
      *  them (fcLrShown). A purple DIVE button sits above the top-right button, in both sets, for penalties: a swipe flicks the right stick that way
-     *  (a dive), a tap stays central. Positions follow the FC Mobile screenshots: the
+     *  (a dive), a tap stays central. A pink DRIBBLE button sits two spacings left of SHOOT on the stick's row, in both sets: hold it for strafe
+     *  dribbling (L + left stick), a plain hold with no swipe. Positions follow the FC Mobile screenshots: the
      *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
      *  button sizes are thumb-sized (48-62 layout units, against 25 for a standard face button), scaled by the panel's FC button size (70..130 %,
      *  100 % the screenshots' size); the layout unit is 1/135 inch, so they keep their physical size whatever the display. Each button also
@@ -386,9 +409,13 @@ final class TouchControls extends View {
         int dive = add(BUTTON, 0, 0, SHAPE_ROUND, ax, ay - 2.6f * rMed, rMed, "DIVE");
         fcPlace(dive, FC_DIVE, w, h, u);
         fcStyle(dive, FC_C_PURPLE, "\u2190 \u2192 \u2191 \u2193");   // DIVE: a dive in the swipe's direction
-        // The pause button (+), top centre right of the set toggle (layout() puts the toggle at w/2 + 64u, y 24u): a plain tap, no gestures
+        // The strafe-dribble button (hold L + left stick): in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, DIVE 5.8, and the stick and the tactics D-pad are far to the left. It is a plain hold (no swipe, no arrows), draggable in the editor (role FC_DRIBBLE). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants.
+        int drib = add(BUTTON, L, 0, SHAPE_ROUND, ax - 5.2f * rMed, ay, rMed, "DRIBBLE");
+        fcPlace(drib, FC_DRIBBLE, w, h, u);
+        fcStyle(drib, FC_C_PINK, "");   // DRIBBLE: hold L, no swipe, no arrows
+        // The pause button (+), top centre right of the set toggle (the toggle's centre is w/2 + 50u + 21u, so this is its centre + its 21u radius + the same 14u gap as before + this button's radius): a plain tap, no gestures
         float pr = 20 * d * fcScale;
-        int plus = add(BUTTON, PLUS, 0, SHAPE_ROUND, w / 2f + (64 + 14 + 14) * u + pr, 24 * u, pr, "+");
+        int plus = add(BUTTON, PLUS, 0, SHAPE_ROUND, w / 2f + (50 + 21 + 21 + 14) * u + pr, 24 * u, pr, "+");
         fcPlace(plus, FC_PLUS, w, h, u);
         // The tactics D-pad, below the left stick: the D-pad changes tactics / mentality in FC 27 and navigates menus. Above the stick has no room
         // on a short screen (the stick already sits high); below it the corner is empty. One cluster, dragged as a unit.
@@ -470,7 +497,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        for (int k = 0; k < 8; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
+        for (int k = 0; k < 10; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -483,7 +510,7 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
-        for (int k = 0; k < 8; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_DIVE)
+        for (int k = 0; k < 10; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_DRIBBLE)
             String[] w = prefs().getString("fc" + k + "@" + prof, "0 0").split(" ");
             try { fdx[k] = Float.parseFloat(w[0]); fdy[k] = Float.parseFloat(w[1]); }
             catch (RuntimeException e) { fdx[k] = 0; fdy[k] = 0; }
@@ -493,7 +520,7 @@ final class TouchControls extends View {
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        for (int k = 0; k < 8; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
+        for (int k = 0; k < 10; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -715,7 +742,7 @@ final class TouchControls extends View {
                 int i = e.getActionIndex(), id = e.getPointerId(i);
                 float x = e.getX(i), y = e.getY(i);
                 if (fcToggleId < 0 && onFcToggle(x, y)) {
-                    fcToggleId = id;
+                    fcToggleId = id; fcTogX0 = x; fcTogY0 = y; fcTogFlipped = false;   // a left / right swipe past the threshold flips at once (fcToggleSwipe, on MOVE); a tap flips on the lift
                     if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     return true;
                 }
@@ -736,7 +763,9 @@ final class TouchControls extends View {
             case MotionEvent.ACTION_MOVE:
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int id = e.getPointerId(i);
-                    if (id != fcToggleId && id != toggleId) fcMove(id, e.getX(i), e.getY(i));
+                    if (id == fcToggleId) { fcToggleSwipe(e.getX(i), e.getY(i)); continue; }   // a swipe on the toggle flips the set at once
+                    if (id == toggleId) continue;   // the show / hide button takes no moves
+                    fcMove(id, e.getX(i), e.getY(i));
                 }
                 break;
             case MotionEvent.ACTION_UP:
@@ -744,7 +773,7 @@ final class TouchControls extends View {
                 int i = e.getActionIndex(), id = e.getPointerId(i);
                 if (id == fcToggleId) {
                     fcToggleId = -1;
-                    if (onFcToggle(e.getX(i), e.getY(i))) fcFlipSet();
+                    if (!fcTogFlipped && onFcToggle(e.getX(i), e.getY(i))) fcFlipSet();   // a tap flips on the lift; a swipe already flipped
                     return true;
                 }
                 if (id == fcQrTrigId) {
@@ -784,9 +813,10 @@ final class TouchControls extends View {
         fcPid[s] = id; fcCtl[s] = ctl; fcX0[s] = x; fcY0[s] = y; fcLX[s] = x; fcLY[s] = y;
         fcSent[s] = false; fcFired[s] = false; fcReleased[s] = false;
         int role = fcRole[ctl];
-        if (role == FC_LS) { send(MotionEvent.ACTION_DOWN, id, x, y); fcSent[s] = true; return; }
+        if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_DOWN, id, x, y); fcSent[s] = true; return; }
         send(MotionEvent.ACTION_DOWN, id, x, y);   // every button: the press starts at once, no waiting
         fcSent[s] = true;
+        if (role == FC_A && fcAttack) fcPowerStart(s);   // SHOOT: the power-shot ring starts (A is already held — the normal shot is charging)
     }
 
     private void fcMove(int id, float x, float y) {
@@ -796,7 +826,7 @@ final class TouchControls extends View {
         int ctl = fcCtl[s];
         if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_MOVE, id, x, y); return; }
         if (fcSent[s] && !fcReleased[s]) send(MotionEvent.ACTION_MOVE, id, x, y);   // a hold's moves go on; a taken-over pointer's do not
-        if (fcRole[ctl] == FC_LR) return;   // the quick L / R buttons are plain holds, no swipe: a slide must not mark the touch fired, or the lift would drop it without an UP and strand the input
+        if (fcRole[ctl] == FC_LR || fcRole[ctl] == FC_DRIBBLE) return;   // the quick L / R buttons and DRIBBLE are plain holds, no swipe: a slide must not mark the touch fired, or the lift would drop it without an UP and strand the input
         if (fcFired[s] || fcReleased[s]) return;
         float dx = x - fcX0[s], dy = y - fcY0[s];
         float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
@@ -807,6 +837,7 @@ final class TouchControls extends View {
         int s = fcFind(id);
         if (s < 0) { send(MotionEvent.ACTION_UP, id, x, y); return; }   // a touchscreen finger
         if (fcGkOwner == s) fcGkEnd();
+        if (s == fcPowerSlot) fcPowerStop();   // the power-shot state ends with the touch (the modifiers let go if armed; the real UP below releases A)
         int ctl = fcCtl[s];
         if (fcReleased[s]) { fcDrop(s); return; }   // the gesture already let go in the host
         if (fcSent[s]) { send(MotionEvent.ACTION_UP, id, x, y); fcDrop(s); if (fcRole[ctl] == FC_LR) fcLrMaybeHide(); return; }
@@ -816,6 +847,7 @@ final class TouchControls extends View {
 
     /** A swipe past the threshold on a button: the direction picks the scripted action (SPEC.md). The swipe fires once per touch. */
     private void fcSwipe(int s, float dx, float dy) {
+        if (s == fcPowerSlot) fcPowerStop();   // a swipe takes the touch over (fake shot / finesse / chip): the power shot is off, so its modifiers must not stay held
         fcFired[s] = true;
         int ctl = fcCtl[s], role = fcRole[ctl];
         boolean up = -dy > Math.abs(dx), right = dx > Math.abs(dy), down = dy > Math.abs(dx), left = -dx > Math.abs(dy);
@@ -865,6 +897,32 @@ final class TouchControls extends View {
                 {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, fcB, 0, 0},
             }, 1);
         }
+    }
+
+    /** Power Shot on SHOOT: the press already went out (A is held — the normal shot is charging) and the ring starts filling. Lift before it fills: a normal shot, power = hold duration. At 800 ms it arms — L and R are held too (L+R+A) and the button glows — and the lift fires the power shot. There is no cancel after arming: the ring is the warning. */
+    private void fcPowerStart(int s) {
+        fcPowerSlot = s; fcPowerT0 = SystemClock.uptimeMillis(); fcPowerArmed = false; fcPowerSyn = -1;
+        postDelayed(fcPowerTick, 50);
+    }
+    private void fcPowerArm() {
+        if (fcPowerSlot < 0 || fcPowerArmed || fcL < 0 || fcR < 0) return;
+        int base = fcSynAlloc(2);
+        if (base < 0) return;   // no synthetic pointer free: stay a normal shot (no glow, no modifiers)
+        fcPowerSyn = base; fcPowerArmed = true;
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base, fcL, 0, 0);   // L and R held with A (the finger still holds A): L+R+A is the power shot
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 1, fcR, 0, 0);
+        invalidate();   // the button glows
+    }
+    /** Ends the power-shot state: the modifiers let go (if armed), the timer stops, the slot clears. The real pointer's own UP is the caller's job. */
+    private void fcPowerStop() {
+        removeCallbacks(fcPowerTick);
+        if (fcPowerArmed && fcPowerSyn >= 0) {
+            fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerSyn, fcL, 0, 0);
+            fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerSyn + 1, fcR, 0, 0);
+            fcSynFree(fcPowerSyn, 2);
+        }
+        fcPowerSyn = -1; fcPowerSlot = -1; fcPowerArmed = false;
+        invalidate();   // the ring / glow goes away
     }
 
     /** A modifier held with a button (finesse R+A, chip L+A, driven pass R+B, through lob L+Y): the real pointer lets go, the modifier goes down, the button taps, the modifier lets go */
@@ -1074,6 +1132,13 @@ final class TouchControls extends View {
         c.drawText("L·R", fcQTx, fcQTy - (text.descent() + text.ascent()) / 2, text);
     }
     private boolean onFcQrTrig(float x, float y) { float dx = x - fcQTx, dy = y - fcQTy, g = fcQTr * 1.6f; return fcMobile && fcOn && dx * dx + dy * dy <= g * g; }
+    /** A swipe on the set toggle (left or right past the threshold) flips ATK / DEF at once; a tap still flips on the lift */
+    private void fcToggleSwipe(float x, float y) {
+        if (fcTogFlipped) return;
+        float dx = x - fcTogX0, dy = y - fcTogY0;
+        float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
+        if (Math.abs(dx) >= min && Math.abs(dx) > Math.abs(dy)) { fcTogFlipped = true; fcFlipSet(); }
+    }
     private void fcFlipSet() {
         fcAttack = !fcAttack;
         prefs().edit().putBoolean("fc_attack@" + FC_TITLE_ID, fcAttack).commit();
@@ -1103,11 +1168,16 @@ final class TouchControls extends View {
     }
 
     private void drawControls(Canvas c) {
+        // The power-shot ring: the SHOOT being held for a power shot (its tracked slot), and how full its 800 ms ring is
+        int pc = fcPowerSlot >= 0 && fcPowerSlot < fcCtl.length ? fcCtl[fcPowerSlot] : -1;
+        if (pc < 0 || pc >= n || fcRole[pc] != FC_A || !fcAttack) pc = -1;
+        float pFrac = pc >= 0 ? Math.min(1f, (SystemClock.uptimeMillis() - fcPowerT0) / (float) FC_POWER_MS) : 0;
         for (int i = 0; i < n; i++) {
             if (fcHidden[i]) continue;   // a helper: drawn nowhere, pressed only by a scripted gesture
             boolean held = pressed[i] != 0;
             int fc = fcColor[i];
-            if (held) fill.setColor(Color.argb(alpha(0.55f), 255, 255, 255));   // held: bright toward white, as the standard buttons
+            if (i == pc && fcPowerArmed) fill.setColor(Color.argb(alpha(0.85f), 255, 109, 0));   // power shot armed: bright orange glow (wins over the held-white)
+            else if (held) fill.setColor(Color.argb(alpha(0.55f), 255, 255, 255));   // held: bright toward white, as the standard buttons
             else if (fc != 0) fill.setColor(Color.argb(alpha(0.55f), Color.red(fc), Color.green(fc), Color.blue(fc)));   // an FC action button: its own color, readable over the game
             else fill.setColor(Color.argb(alpha(0.35f), 0, 0, 0));
             line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
@@ -1139,6 +1209,13 @@ final class TouchControls extends View {
                 if (arrows) {   // the swipe arrows, small and white, in a row below the label (the label's own color when held, so they stay visible)
                     text.setTextSize(r[i] * 0.32f);
                     c.drawText(fcArrow[i], cx[i], cy[i] + r[i] * 0.58f - (text.descent() + text.ascent()) / 2, text);
+                }
+                if (i == pc) {   // the power-shot ring: fills over 800 ms, a full circle when armed
+                    float rr = r[i] * 1.15f;
+                    rect.set(cx[i] - rr, cy[i] - rr, cx[i] + rr, cy[i] + rr);
+                    ring.setColor(Color.argb(alpha(0.95f), 255, 109, 0));
+                    ring.setStrokeWidth(Math.max(3f, r[i] * 0.09f));
+                    c.drawArc(rect, -90, (fcPowerArmed ? 360 : pFrac * 360), false, ring);
                 }
             }
         }
