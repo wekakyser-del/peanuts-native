@@ -362,12 +362,12 @@ final class TouchControls extends View {
             a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rMed, "SHOOT");
             mid = add(BUTTON, Y, 0, SHAPE_ROUND, mx, my, rMed, "THROUGH");
             low = add(BUTTON, B, 0, SHAPE_ROUND, px, py, rBig, "PASS");
-            big = add(BUTTON, ZR, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT");
+            big = add(BUTTON, R, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT");
         } else {
             a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rMed, "SLIDE");
             mid = add(BUTTON, R, 0, SHAPE_ROUND, mx, my, rMed, "2ND DEF");
             low = add(BUTTON, L, 0, SHAPE_ROUND, px, py, rMed, "SWITCH");
-            big = add(BUTTON, ZR | B, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");
+            big = add(BUTTON, R | B, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");
         }
         fcPlace(a, FC_A, w, h, u);
         fcPlace(mid, FC_MID, w, h, u);
@@ -805,7 +805,7 @@ final class TouchControls extends View {
         } else if (role == FC_LOW) {
             fcFlick(s, dx, dy);                         // SWITCH: the right stick flicks that way
         } else if (role == FC_BIG && fcAttack) {
-            fcSkill(s);                                  // SPRINT: any swipe is a random skill move (ZR stays held by the finger)
+            fcSkill(s);                                  // SPRINT: any swipe is a random skill move (R stays held by the finger)
         } else if (role == FC_BIG) {
             if (right) fcTapCtl(s, fcB);                 // SPRINT & TACKLE right: a standing foot-stretch tackle — a B tap, a working mapping, VERIFY by testing (the user said "like A" but described a foot-stretch, not a full slide)
         }
@@ -888,7 +888,7 @@ final class TouchControls extends View {
         }, 1);
     }
 
-    /** SPRINT swiped: a random skill move — R held while the right stick flicks a random way (the game enforces the player's skill stars). ZR stays held by the finger. */
+    /** SPRINT swiped: a random skill move — R held while the right stick flicks a random way (the game enforces the player's skill stars). R is held twice over: by the finger on SPRINT and by the scripted helper, so a lift mid-flick still fires it, and the host ORs the two (input_map.c: pressed[] is per control, the pad mask the OR of all controls), so the helper letting go cannot cut the sprint. */
     private void fcSkill(int s) {
         if (fcR < 0 || fcRs < 0) return;
         double a = fcRnd.nextDouble() * Math.PI * 2;
