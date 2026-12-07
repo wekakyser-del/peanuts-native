@@ -132,15 +132,17 @@ final class TouchControls extends View {
     private long fcPowerT0;   // when that finger went down (uptimeMillis)
     private boolean fcPowerArmed;   // the ring filled: L and R are held, the lift fires the power shot
     private int fcPowerSyn = -1;   // the synthetic-pointer block holding L and R while armed (2 consecutive slots), -1 none
-    private final Runnable fcPowerTick = () -> {
-        if (fcPowerSlot < 0 || fcPowerArmed) return;
-        if (SystemClock.uptimeMillis() - fcPowerT0 >= FC_POWER_MS) {
-            fcPowerArm();
-            if (!fcPowerArmed) postDelayed(fcPowerTick, 100);   // no synthetic pointer free yet: try again shortly (the lift still ends it)
-            return;
+    private final Runnable fcPowerTick = new Runnable() {
+        @Override public void run() {
+            if (fcPowerSlot < 0 || fcPowerArmed) return;
+            if (SystemClock.uptimeMillis() - fcPowerT0 >= FC_POWER_MS) {
+                fcPowerArm();
+                if (!fcPowerArmed) postDelayed(fcPowerTick, 100);   // no synthetic pointer free yet: try again shortly (the lift still ends it)
+                return;
+            }
+            invalidate();   // the ring animates
+            postDelayed(fcPowerTick, 50);
         }
-        invalidate();   // the ring animates
-        postDelayed(fcPowerTick, 50);
     };
     // The quick L / R buttons (plain L and R for menus: tab switching, change player, teammate press): hidden until the trigger shows them
     private boolean fcLrShown;
