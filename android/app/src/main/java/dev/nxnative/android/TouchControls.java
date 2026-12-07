@@ -519,7 +519,7 @@ final class TouchControls extends View {
             fcStyle(low, FC_C_GREEN, "\u2191 \u2192 \u2193 \u2190");  // PASS: cross up, driven right, lofted down, pass and go left
             fcStyle(big, FC_C_AMBER, "\u2197");                     // SPRINT+SKILL: any swipe is a skill move
         } else {
-            fcStyle(a, FC_C_RED, "");                              // SLIDE: plain press, no swipe
+            fcStyle(a, FC_C_RED, "\u2193");                        // SLIDE: standing tackle down, tap = slide tackle
             fcStyle(mid, FC_C_ORANGE, "\u2193");                    // 2ND DEF: GK rush down
             fcStyle(low, FC_C_TEAL, "\u2190 \u2192 \u2191 \u2193");  // SWITCH: flick toward that player
             fcStyle(big, FC_C_AMBER, "\u2192");                     // SPRINT & TACKLE: standing tackle right
@@ -1059,10 +1059,12 @@ final class TouchControls extends View {
             fcSkill(s, dx, dy);                         // SPRINT: a skill move in the swipe's direction (R stays held by the finger)
         } else if (role == FC_BIG) {
             if (right) fcTapCtl(s, fcB);                 // SPRINT & TACKLE right: a standing foot-stretch tackle — a B tap, a working mapping, VERIFY by testing (the user said "like A" but described a foot-stretch, not a full slide)
+        } else if (role == FC_A) {
+            if (down) fcTapCtl(s, fcB);                  // SLIDE down: a standing tackle — a B tap, the same as the SPRINT & TACKLE swipe-right tackle, but down (not right) so it cannot clash with it; the tap stays a slide tackle (A), and the swipe moves away from DIVE above SLIDE
         } else if (role == FC_DIVE) {
             fcFlick(s, dx, dy);                         // DIVE: the right stick flicks that way (a dive); a tap with no swipe stays central
         }
-        // SLIDE (defense) has no swipe: the tap completes on the finger's lift
+        // SLIDE (defense): a tap completes on the finger's lift (slide tackle); only a down swipe takes it over (standing tackle)
     }
 
     /** A fake shot: A then B quickly, the left stick toward the swipe (only when the stick is free: a thumb already on it keeps its own direction) */
@@ -1182,7 +1184,7 @@ final class TouchControls extends View {
         poll();
     }
 
-    /** A modifier held with a button (chip L+A, driven pass R+B, through lob L+Y): the real pointer lets go, the modifier goes down, the button taps, the modifier lets go */
+    /** A modifier held with a button (chip L+A, driven pass R+B, through lob L+Y): the real pointer lets go, the modifier goes down, the button taps, the modifier lets go. The modifier and the button go down together (fcStep sends consecutive zero-delay steps in one frame, then polls once) — the game never sees a lone L, so the lobbed through cannot trigger a forward run. */
     private void fcCombo(int s, int mod, int btn) {
         if (mod < 0 || btn < 0) return;
         fcRelease(s);
@@ -1228,7 +1230,7 @@ final class TouchControls extends View {
         }, 1);
     }
 
-    /** Two modifiers held with a button (driven through L+R+Y): the real pointer lets go, both modifiers go down, the button taps, both modifiers let go. VERIFY by testing (three buttons at once). */
+    /** Two modifiers held with a button (driven through L+R+Y): the real pointer lets go, both modifiers go down, the button taps, both modifiers let go. All three go down together (same frame), so no lone L is sampled either. VERIFY by testing (three buttons at once). */
     private void fcCombo2(int s, int mod1, int mod2, int btn) {
         if (mod1 < 0 || mod2 < 0 || btn < 0) return;
         fcRelease(s);
@@ -1343,10 +1345,20 @@ final class TouchControls extends View {
         int[] st = steps[i];
         postDelayed(() -> {
             if (gen != fcSeq || !fcMobile || !active()) { fcSynFree(base, nPtr); return; }
-            int ctl = st[3];
-            if (ctl >= 0 && ctl < n) fcSendSyn(st[2], 100 + base + st[1], ctl, st[4], st[5]);
+            // This step and any following zero-delay steps go out together, then poll() runs once: a modifier and its button land in the same
+            // frame, so the game never samples a lone modifier. A lone L is a run trigger — that is why the lobbed through (L+Y) also made a
+            // player run forward: L went down, poll() ran and the game saw L alone, and only then did Y go down. A step with a real delay
+            // (the 60 ms finesse lead, the 120 ms hold, the 50 ms double-press gap) still waits its own turn — only delay-0 steps coalesce.
+            int j = i;
+            while (true) {
+                int[] cur = steps[j];
+                int ctl = cur[3];
+                if (ctl >= 0 && ctl < n) fcSendSyn(cur[2], 100 + base + cur[1], ctl, cur[4], cur[5]);
+                j++;
+                if (j >= steps.length || steps[j][0] != 0) break;
+            }
             poll();
-            fcStep(steps, i + 1, base, nPtr, gen);
+            fcStep(steps, j, base, nPtr, gen);
         }, i == 0 ? 0 : st[0]);
     }
 
