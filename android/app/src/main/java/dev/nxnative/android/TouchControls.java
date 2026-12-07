@@ -60,7 +60,6 @@ final class TouchControls extends View {
     private static final int FC_RUN_TAP_MS = 250;   // the forward-run trigger tap (THROUGH right): a clean L tap, long enough for the game to register it as a run trigger (150 ms was too short — nobody ran)
     private static final int FC_FINESSE_LEAD_MS = 60;   // the finesse modifier R leads A by this long, so the game registers it before the shot
     private static final int FC_FINESSE_HOLD_MS = 280;   // the finesse shot holds this long, so it has the power to lift and curl (the generic 120 ms hold is a weak low shot that stays on the ground)
-    private static final int FC_TACKLE_MS = 400;   // defense SPRINT & TACKLE re-taps B (standing tackle) this often while held
     private static final int FC_POWER_RELEASE_MS = 80;   // after an armed power shot fires (A released), L+R let go this much later, once the game has sampled the Power Shot
     private static final int FC_FLICK_MS = 90;       // a scripted stick flick's travel time
     private static final int FC_GK_MAX_MS = 2000;    // the goalkeeper rush holds Y at most this long (the finger's lift ends it sooner)
@@ -176,31 +175,15 @@ final class TouchControls extends View {
             poll();
         }
     };
-    // Defense SPRINT & TACKLE (hold to win the ball): the finger holds R (sprint) and B taps repeatedly (a standing tackle every FC_TACKLE_MS) so the defender keeps lunging. A posted Runnable, like the power-shot tick.
+    // Defense SPRINT & TACKLE (hold to sprint fast, press to tackle): the finger holds R (a fast sprint) and B taps ONCE on the press (one standing-tackle lunge). A posted Runnable, like the power-shot tick. The old repeating B tap every 400 ms broke the sprint stride — each tap was a small tackle motion that slowed the defender, so he only tracked the carrier instead of running fast and tackling.
     private int fcTackleSlot = -1;   // the tracked-pointer slot holding defense SPRINT & TACKLE, -1 none
-    private int fcTackleSyn = -1;   // the synthetic pointer slot used for the B taps, -1 none
+    private int fcTackleSyn = -1;   // the synthetic pointer slot used for the single B tap, -1 none
     private boolean fcTackleDown;   // B is currently held down by the synthetic pointer (a tap in flight)
     private final Runnable fcTackleUp = () -> {
         if (fcTackleSyn < 0 || !fcTackleDown) return;
         fcSendSyn(MotionEvent.ACTION_UP, 100 + fcTackleSyn, fcB, 0, 0);
         fcTackleDown = false;
         poll();
-    };
-    private final Runnable fcTackleTick = new Runnable() {
-        @Override public void run() {
-            if (fcTackleSlot < 0) return;   // released: stop
-            if (fcB < 0) return;   // no B helper: stop
-            if (fcTackleSyn < 0) {
-                int slot = fcSynAlloc(1);
-                if (slot < 0) { postDelayed(fcTackleTick, FC_TACKLE_MS); return; }   // no synthetic pointer free yet: try again next beat
-                fcTackleSyn = slot;
-            }
-            fcSendSyn(MotionEvent.ACTION_DOWN, 100 + fcTackleSyn, fcB, 0, 0);   // one standing-tackle B tap
-            fcTackleDown = true;
-            poll();
-            postDelayed(fcTackleUp, FC_TAP_HOLD_MS);
-            postDelayed(fcTackleTick, FC_TACKLE_MS);
-        }
     };
     // The quick L / R buttons (plain L and R for menus: tab switching, change player, teammate press): hidden until the trigger shows them
     private boolean fcLrShown;
@@ -268,7 +251,7 @@ final class TouchControls extends View {
     private void fcResetGestures() {
         fcGkEnd();
         fcPowerStop();   // a power-shot hold ends too (its modifiers must not stay held)
-        fcTackleStop();   // the defense tackling stops too (its B taps must not keep firing)
+        fcTackleStop();   // the defense tackling stops too (a B tap in flight must not stay held)
         fcRunEnd();   // the run trigger's L tap ends too (its L must not stay held)
         // A delayed L+R release after an armed shot (fcPowerFirePending) is cancelled here and the modifiers let go now — the reset is a hard stop.
         removeCallbacks(fcPowerRelease);
@@ -462,7 +445,7 @@ final class TouchControls extends View {
             a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rShoot, "SLIDE");
             mid = add(BUTTON, R, 0, SHAPE_ROUND, mx, my, rMed, "2ND DEF");
             low = add(BUTTON, L, 0, SHAPE_ROUND, px, py, rMed, "SWITCH");
-            big = add(BUTTON, R, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");   // R only (sprint) while held — B is NOT in the mask any more: holding R|B only shadowed the carrier, it never lunged. B now taps repeatedly (a standing tackle) while the button stays held (fcTackleTick), so the defender keeps lunging for the ball.
+            big = add(BUTTON, R, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");   // R only (a fast sprint) while held — B is NOT in the mask any more: holding R|B only shadowed the carrier, it never lunged. B taps ONCE on the press (one standing-tackle lunge); the hold is a pure sprint, because repeating B taps broke the sprint stride and the defender only tracked the carrier.
         }
         fcPlace(a, FC_A, w, h, u);
         fcPlace(mid, FC_MID, w, h, u);
@@ -620,7 +603,7 @@ final class TouchControls extends View {
     void startEditLayout() {
         if (editing || prof == null) return;
         if (onEditStart != null) onEditStart.run();
-        fcTackleStop();   // the defense tackling stops when the editor opens (its B taps must not keep firing while editing)
+        fcTackleStop();   // the defense tackling stops when the editor opens (a B tap in flight must not stay held while editing)
         editing = true; shown = true; gamepad = false;
         Native.note("on-screen controls: the layout editor is open (screen " + prof + ")");
         apply();
@@ -906,7 +889,7 @@ final class TouchControls extends View {
         fcSent[s] = true;
         if (haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);   // a light tick on the press, FC Mobile feel: once, on touch-down (poll() does not tick in FC mode, so it never doubles)
         if (role == FC_A && fcAttack) fcPowerStart(s);   // SHOOT: the power-shot ring starts (A is already held — the normal shot is charging)
-        if (role == FC_BIG && !fcAttack) fcTackleStart(s);   // defense SPRINT & TACKLE: the finger holds R (sprint) and B taps repeatedly to win the ball
+        if (role == FC_BIG && !fcAttack) fcTackleStart(s);   // defense SPRINT & TACKLE: the finger holds R (a fast sprint) and B taps once on the press (one standing-tackle lunge)
     }
 
     private void fcMove(int id, float x, float y) {
@@ -942,7 +925,7 @@ final class TouchControls extends View {
     /** A swipe past the threshold on a button: the direction picks the scripted action (SPEC.md). The swipe fires once per touch. */
     private void fcSwipe(int s, float dx, float dy) {
         if (s == fcPowerSlot) fcPowerStop();   // a swipe takes the touch over (fake shot / finesse / chip): the power shot is off, so its modifiers must not stay held
-        if (s == fcTackleSlot) fcTackleStop();   // a swipe takes the touch over: the defense tackling stops (the swipe-right tackle is a single B tap, not the repeat)
+        if (s == fcTackleSlot) fcTackleStop();   // a swipe takes the touch over: the defense tackling stops (the swipe-right tackle is a single B tap)
         fcFired[s] = true;
         int ctl = fcCtl[s], role = fcRole[ctl];
         boolean up = -dy > Math.abs(dx), right = dx > Math.abs(dy), down = dy > Math.abs(dx), left = -dx > Math.abs(dy);
@@ -1043,18 +1026,20 @@ final class TouchControls extends View {
         fcPowerSyn = -1; fcPowerSlot = -1; fcPowerArmed = false;
         invalidate();   // the ring / glow goes away
     }
-    /** Defense SPRINT & TACKLE pressed: the finger holds R (sprint — the button's mask is R only now) and B taps repeatedly (a standing tackle every FC_TACKLE_MS) so the defender keeps lunging for the ball. The first B tap fires at once. */
+    /** Defense SPRINT & TACKLE pressed: the finger holds R (a fast sprint — the button's mask is R only) and B taps ONCE on the press (one standing-tackle lunge). The hold is a pure sprint: no repeated taps, so the defender runs at full speed to the ball. Tackle again with a swipe right (a single B tap) or by lifting and pressing again. */
     private void fcTackleStart(int s) {
         fcTackleSlot = s;
-        if (fcB >= 0) {
-            int slot = fcSynAlloc(1);
-            if (slot >= 0) fcTackleSyn = slot;
-        }
-        postDelayed(fcTackleTick, 0);   // the first B tap fires at once
+        if (fcB < 0) return;   // no B helper: the hold is still a fast sprint, the lunge just does not fire
+        int slot = fcSynAlloc(1);
+        if (slot < 0) return;   // no synthetic pointer free: same, the sprint still works
+        fcTackleSyn = slot;
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + fcTackleSyn, fcB, 0, 0);   // one standing-tackle B tap, on the press only
+        fcTackleDown = true;
+        poll();
+        postDelayed(fcTackleUp, FC_TAP_HOLD_MS);
     }
-    /** Ends the defense tackling: the repeating B taps stop, and B lets go if a tap is mid-hold. The synthetic pointer frees. The finger's own lift (R) is the caller's job. */
+    /** Ends the defense tackling: the single B tap ends (B lets go if it is mid-hold) and the synthetic pointer frees. The finger's own lift (R) is the caller's job. */
     private void fcTackleStop() {
-        removeCallbacks(fcTackleTick);
         removeCallbacks(fcTackleUp);
         if (fcTackleDown && fcTackleSyn >= 0) {
             fcSendSyn(MotionEvent.ACTION_UP, 100 + fcTackleSyn, fcB, 0, 0);
