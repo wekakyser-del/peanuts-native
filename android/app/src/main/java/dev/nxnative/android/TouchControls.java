@@ -33,7 +33,9 @@ import java.util.Arrays;
  * too; Off never draws them, and every touch is the game's touchscreen.
  * FC Mobile buttons (EA SPORTS FC 27 only, title 0100C49025D3E000): a minimal set of big thumb buttons in the shape of FC Mobile's, two sets (attack /
  * defense) at the same positions, flipped by a small ATK / DEF toggle at the top centre. Their size is the panel's "FC button size" (70..130 %,
- * 100 % the screenshots' size), and the layout editor drags each one on its own (kept per screen shape). The host only ever sees plain controls:
+ * 100 % the screenshots' size), and the layout editor drags each one on its own (kept per screen shape). A small + button at the top centre opens the
+ * game's pause menu, a tactics D-pad below the left stick changes tactics / mentality and navigates menus, and the panel's "FC Mobile buttons" switch
+ * turns the whole overlay off for the standard 6-group layout (menus). The host only ever sees plain controls:
  * the visible buttons plus hidden helpers (R, L, X, Y, a second B, the right stick) that the scripted gestures press. A swipe or double-tap on a
  * button is read here, in the overlay, and replayed as synthetic touches at the controls' centres (Native.touch with ids the host has never seen: real Android ids are small).
  * The game enforces what a player can do (skill stars, the shot's power); the overlay only presses the buttons.
@@ -46,7 +48,7 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
-    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_NONE = -1;   // a control's role in the FC layout
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad)
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_TAP_MAX_MS = 350;    // a tap ends this soon after it starts
     private static final int FC_DOUBLE_MS = 250;     // the second tap of a double-tap lands within this of the first tap's end (PASS and THROUGH pay this delay on every single tap: the first tap cannot go out until the window closes)
@@ -111,7 +113,8 @@ final class TouchControls extends View {
     // ---- FC Mobile buttons (EA SPORTS FC 27 only) ----
     private boolean fcMobile;   // this game is FC 27: the FC Mobile overlay instead of the 6-group one
     private boolean fcAttack = true;   // the set showing now (kept per title)
-    private final float[] fdx = new float[5], fdy = new float[5];   // an FC button's drag offset, layout units, kept per screen shape (the editor)
+    private boolean fcOn = true;   // the FC Mobile overlay is on (the panel's "FC Mobile buttons" switch); off: the standard 6-group layout, for menus
+    private final float[] fdx = new float[7], fdy = new float[7];   // an FC button's drag offset, layout units, kept per screen shape (the editor)
     private int fcDragCtl = -1;   // the FC control the editor is dragging, -1 none
     private final boolean[] fcHidden = new boolean[MAX];   // a control no real touch reaches (a helper the gestures press)
     private final int[] fcRole = new int[MAX];   // FC_LS / FC_A / FC_MID / FC_LOW / FC_BIG, FC_NONE for a helper
@@ -179,6 +182,7 @@ final class TouchControls extends View {
         if (fcMobile == on) return;
         fcMobile = on;
         fcAttack = prefs().getBoolean("fc_attack@" + FC_TITLE_ID, true);
+        fcOn = prefs().getBoolean("fc_on@" + FC_TITLE_ID, true);
         fcResetGestures();
         if (getWidth() > 0 && getHeight() > 0) relayout();
         Native.note("on-screen controls: FC Mobile buttons " + (on ? "on (FC 27)" : "off"));
@@ -279,7 +283,7 @@ final class TouchControls extends View {
         float rStick = 60 * d, rRight = 54 * d, rPad = 50 * d, rFace = 25 * d, rSh = 25 * d, rSmall = 17 * d, rClick = 17 * d, off = 1.65f * rFace;
         n = 0;
         Arrays.fill(fcRole, FC_NONE); Arrays.fill(fcHidden, false);
-        if (fcMobile) layoutFc(w, h, d, m, y0, bh, bar);
+        if (fcMobile && fcOn) layoutFc(w, h, d, m, y0, bh, bar);
         else {
             // Shoulders in the band's top corners, ZL / ZR outside, L / R inside, minus / plus next to them
             float shY = y0 + m + 0.7f * rSh;
@@ -319,7 +323,7 @@ final class TouchControls extends View {
                 }
         groups(w, h, u);
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
-        if (fcMobile) { fcTr = 14 * u; fcTx = tx + 5 * tr + fcTr; fcTy = ty; }   // the set toggle, right of the show / hide button
+        if (fcMobile && fcOn) { fcTr = 14 * u; fcTx = tx + 5 * tr + fcTr; fcTy = ty; }   // the set toggle, right of the show / hide button
         // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
         float[] f = new float[n * 6];
         for (int i = 0; i < n; i++) {
@@ -336,8 +340,9 @@ final class TouchControls extends View {
         apply();
     }
 
-    /** The FC Mobile overlay for FC 27: the left stick and a right cluster of big buttons (attack or defense, same places), plus the hidden helpers
-     *  the scripted gestures press (R, L, X, Y, a second B, the right stick) far off the view. Positions follow the FC Mobile screenshots: the
+    /** The FC Mobile overlay for FC 27: the left stick and a right cluster of big buttons (attack or defense, same places), a pause (+) button at the
+     *  top centre and a tactics D-pad below the left stick, plus the hidden helpers the scripted gestures press (R, L, X, Y, a second B, the right
+     *  stick) far off the view. Positions follow the FC Mobile screenshots: the
      *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
      *  button sizes are thumb-sized (48-62 layout units, against 25 for a standard face button), scaled by the panel's FC button size (70..130 %,
      *  100 % the screenshots' size); the layout unit is 1/135 inch, so they keep their physical size whatever the display. Each button also
@@ -368,6 +373,15 @@ final class TouchControls extends View {
         fcPlace(mid, FC_MID, w, h, u);
         fcPlace(low, FC_LOW, w, h, u);
         fcPlace(big, FC_BIG, w, h, u);
+        // The pause button (+), top centre right of the set toggle (layout() puts the toggle at w/2 + 64u, y 24u): a plain tap, no gestures
+        float pr = 20 * d * fcScale;
+        int plus = add(BUTTON, PLUS, 0, SHAPE_ROUND, w / 2f + (64 + 14 + 14) * u + pr, 24 * u, pr, "+");
+        fcPlace(plus, FC_PLUS, w, h, u);
+        // The tactics D-pad, below the left stick: the D-pad changes tactics / mentality in FC 27 and navigates menus. Above the stick has no room
+        // on a short screen (the stick already sits high); below it the corner is empty. One cluster, dragged as a unit.
+        float dr = 50 * d * fcScale;
+        int dpad = add(DPAD, UP | DOWN | LEFT | RIGHT, 0, SHAPE_ROUND, lx, ly + rStick + 20 * d + dr, dr, "Tactics");
+        fcPlace(dpad, FC_DPAD, w, h, u);
         // The helpers, far off the view (their radius is a few pixels: no real touch reaches them, and only a synthetic touch at their exact centre drives them)
         float hr = 0.005f * h, hx = -0.6f * w;
         fcR = add(BUTTON, R, 0, SHAPE_ROUND, hx, -0.5f * h, hr, "");
@@ -423,7 +437,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        for (int k = 0; k < 5; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
+        for (int k = 0; k < 7; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -436,7 +450,7 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
-        for (int k = 0; k < 5; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_BIG)
+        for (int k = 0; k < 7; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_DPAD)
             String[] w = prefs().getString("fc" + k + "@" + prof, "0 0").split(" ");
             try { fdx[k] = Float.parseFloat(w[0]); fdy[k] = Float.parseFloat(w[1]); }
             catch (RuntimeException e) { fdx[k] = 0; fdy[k] = 0; }
@@ -446,7 +460,7 @@ final class TouchControls extends View {
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        for (int k = 0; k < 5; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
+        for (int k = 0; k < 7; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -601,7 +615,7 @@ final class TouchControls extends View {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (editing) return editTouch(e);
-        if (fcMobile && active()) return fcTouch(e);   // FC 27: the buttons, the toggle and the gestures are the overlay's
+        if (fcMobile && fcOn && active()) return fcTouch(e);   // FC 27: the buttons, the toggle and the gestures are the overlay's
         int act = e.getActionMasked();
         switch (act) {
             case MotionEvent.ACTION_DOWN:
@@ -992,7 +1006,7 @@ final class TouchControls extends View {
         }
         if (!on) return;
         drawControls(c);
-        if (fcMobile) drawFcToggle(c);
+        if (fcMobile && fcOn) drawFcToggle(c);
     }
 
     /** The attack / defense toggle (top centre, right of the show / hide button): a small circle reading ATK or DEF */
@@ -1131,7 +1145,7 @@ final class TouchControls extends View {
         box.addView(mg);
         TextView ol = new TextView(ctx), sl = new TextView(ctx), fl = new TextView(ctx);
         SeekBar os = new SeekBar(ctx), ss = new SeekBar(ctx), fs = new SeekBar(ctx);
-        CheckBox hb = new CheckBox(ctx), lb = new CheckBox(ctx), tb = new CheckBox(ctx);
+        CheckBox hb = new CheckBox(ctx), lb = new CheckBox(ctx), tb = new CheckBox(ctx), fb = new CheckBox(ctx);
         os.setMax(90); os.setProgress(Math.round(opacity * 100) - 10);   // 10..100 %
         ss.setMax(90); ss.setProgress(Math.round(scale * 100) - 60);     // 60..150 %
         fs.setMax(60); fs.setProgress(Math.round(fcScale * 100) - 70);   // FC 27 only: 70..130 %
@@ -1140,6 +1154,8 @@ final class TouchControls extends View {
         lb.setText("Show the log over the game"); lb.setChecked(showLog(ctx));
         tb.setText("Show / hide button (top centre)"); tb.setChecked(button);
         tb.setOnCheckedChangeListener((b, v) -> setToggleButton(v));
+        fb.setText("FC Mobile buttons"); fb.setChecked(fcOn);
+        fb.setOnCheckedChangeListener((b, v) -> { fcOn = v; prefs().edit().putBoolean("fc_on@" + FC_TITLE_ID, v).commit(); fcResetGestures(); relayout(); Native.note("on-screen controls: FC Mobile buttons " + (v ? "on (FC 27)" : "off — the standard layout")); });
         Runnable labels = () -> { ol.setText("Opacity " + (os.getProgress() + 10) + " %"); sl.setText("Size " + (ss.getProgress() + 60) + " %"); fl.setText("FC button size " + (fs.getProgress() + 70) + " %"); };
         labels.run();
         SeekBar.OnSeekBarChangeListener live = new SeekBar.OnSeekBarChangeListener() {
@@ -1162,9 +1178,9 @@ final class TouchControls extends View {
         lb.setOnCheckedChangeListener((b, v) -> prefs().edit().putBoolean("log", v).commit());
         android.widget.Button reset = new android.widget.Button(ctx);
         reset.setText("Reset the controls");
-        reset.setOnClickListener(v -> { os.setProgress(50); ss.setProgress(40); if (fcMobile) fs.setProgress(30); hb.setChecked(true); });   // 60 % opacity, 100 % size, the tick on
+        reset.setOnClickListener(v -> { os.setProgress(50); ss.setProgress(40); if (fcMobile) { fs.setProgress(30); fb.setChecked(true); } hb.setChecked(true); });   // 60 % opacity, 100 % size, the tick on
         box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss);
-        if (fcMobile) { box.addView(fl); box.addView(fs); }   // FC 27 only: the new buttons' own size
+        if (fcMobile) { box.addView(fl); box.addView(fs); box.addView(fb); }   // FC 27 only: the new buttons' own size and on/off
         box.addView(hb); box.addView(lb); box.addView(tb); box.addView(reset);
         android.widget.Button ed = new android.widget.Button(ctx);   // the layout editor (runs onEditStart); the picture's position is in the panel's Picture rows (positionRows)
         ed.setText("Edit the controls layout…");
