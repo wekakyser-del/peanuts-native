@@ -52,7 +52,7 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
-    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_TOGGLE = 10, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the dribble button, hold R, the ATK / DEF toggle); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_TOGGLE (size 11)
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_TOGGLE = 10, FC_FINESSE = 11, FC_POWER = 12, FC_X = 13, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the dribble button, hold R, the ATK / DEF toggle, the separate finesse and power-shot buttons, the menu X button); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_X (size 14)
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
     private static final int FC_POWER_MS = 800;   // the SHOOT hold that arms the power shot (the charge ring fills over this long)
@@ -122,7 +122,7 @@ final class TouchControls extends View {
     private boolean fcMobile;   // this game is FC 27: the FC Mobile overlay instead of the 6-group one
     private boolean fcAttack = true;   // the set showing now (kept per title)
     private boolean fcOn = true;   // the FC Mobile overlay is on (the panel's "FC Mobile buttons" switch); off: the standard 6-group layout, for menus
-    private final float[] fdx = new float[11], fdy = new float[11];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size 11 for roles FC_LS..FC_TOGGLE (the v2 code had size 8 with FC_DIVE = 8, so fcPlace(dive, FC_DIVE, …) read fdx[8] out of bounds — fixed here)
+    private final float[] fdx = new float[14], fdy = new float[14];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size 14 for roles FC_LS..FC_X (the v2 code had size 8 with FC_DIVE = 8, so fcPlace(dive, FC_DIVE, …) read fdx[8] out of bounds — fixed here)
     private int fcDragCtl = -1;   // the FC control the editor is dragging, -1 none
     private boolean fcDragToggle = false;   // the editor is dragging the ATK / DEF toggle (it is not a control, so it has its own drag flag, not fcDragCtl)
     private final boolean[] fcHidden = new boolean[MAX];   // a control no real touch reaches (a helper the gestures press)
@@ -130,6 +130,7 @@ final class TouchControls extends View {
     private final int[] fcColor = new int[MAX];   // an FC action button's fill color (0 = the standard black fill); set in layoutFc()
     private final String[] fcArrow = new String[MAX];   // the swipe arrows drawn inside an FC button ("" = none); set in layoutFc(), flips with the set
     private int fcLs = -1, fcR = -1, fcL = -1, fcX = -1, fcY = -1, fcB = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers
+    private int fcShoot = -1;   // the SHOOT / SLIDE control (role FC_A): the FINESSE and POWER buttons press A on it with a synthetic pointer, so they need its index
     private float fcTx, fcTy, fcTr;   // the attack / defense toggle
     private int fcToggleId = -1;
     private float fcTogX0, fcTogY0;   // where the toggle's finger went down (a left / right swipe past the threshold flips the set at once)
@@ -185,6 +186,11 @@ final class TouchControls extends View {
         fcTackleDown = false;
         poll();
     };
+    // The separate FINESSE and POWER buttons (attack only, small): plain holds. The finger holds the modifier on the button's own mask (R for FINESSE, L+R for POWER) and A goes down on the SHOOT control with one synthetic pointer — a direct finesse / Power Shot, no swipe, no 800 ms ring. A lets go first on the lift (the shot fires while the modifier is still held), then the real UP releases the modifier. If A is already held by a real finger on SHOOT, no synthetic pointer is used (the shot still fires as a finesse / Power Shot, and the real finger's lift releases A).
+    private int fcFinesseSlot = -1;   // the tracked-pointer slot holding the FINESSE button, -1 none
+    private int fcFinesseSyn = -1;   // the synthetic pointer slot holding A for the finesse, -1 none (A already held by a real finger)
+    private int fcPowerBtnSlot = -1;   // the tracked-pointer slot holding the POWER button, -1 none
+    private int fcPowerBtnSyn = -1;   // the synthetic pointer slot holding A for the Power Shot, -1 none
     // The quick L / R buttons (plain L and R for menus: tab switching, change player, teammate press): hidden until the trigger shows them
     private boolean fcLrShown;
     private int fcQuickL = -1, fcQuickR = -1;   // the quick buttons' indices (visible), not the fcL / fcR helpers the gestures press
@@ -252,6 +258,8 @@ final class TouchControls extends View {
         fcGkEnd();
         fcPowerStop();   // a power-shot hold ends too (its modifiers must not stay held)
         fcTackleStop();   // the defense tackling stops too (a B tap in flight must not stay held)
+        fcFinesseEnd();   // a FINESSE hold ends too (its A must not stay held)
+        fcPowerBtnEnd();   // a POWER hold ends too (its A must not stay held)
         fcRunEnd();   // the run trigger's L tap ends too (its L must not stay held)
         // A delayed L+R release after an armed shot (fcPowerFirePending) is cancelled here and the modifiers let go now — the reset is a hard stop.
         removeCallbacks(fcPowerRelease);
@@ -447,6 +455,7 @@ final class TouchControls extends View {
             low = add(BUTTON, L, 0, SHAPE_ROUND, px, py, rMed, "SWITCH");
             big = add(BUTTON, R, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");   // R only (a fast sprint) while held — B is NOT in the mask any more: holding R|B only shadowed the carrier, it never lunged. B taps ONCE on the press (one standing-tackle lunge); the hold is a pure sprint, because repeating B taps broke the sprint stride and the defender only tracked the carrier.
         }
+        fcShoot = a;   // the SHOOT / SLIDE control (role FC_A): the FINESSE and POWER buttons press A on it with a synthetic pointer
         fcPlace(a, FC_A, w, h, u);
         fcPlace(mid, FC_MID, w, h, u);
         fcPlace(low, FC_LOW, w, h, u);
@@ -466,6 +475,16 @@ final class TouchControls extends View {
         int dive = add(BUTTON, 0, 0, SHAPE_ROUND, ax, ay - 2.6f * rMed, rMed, "DIVE");
         fcPlace(dive, FC_DIVE, w, h, u);
         fcStyle(dive, FC_C_PURPLE, "\u2190 \u2192 \u2191 \u2193");   // DIVE: a dive in the swipe's direction
+        // The separate FINESSE and POWER buttons (attack only, SMALL: 0.70x the main-button radius, so they read as secondary buttons, not main ones — the user asked for them smaller than the preview). Both sit up-left of SHOOT, near it but clear of it and of each other: POWER left of DIVE on DIVE's row, FINESSE below POWER above-left of SHOOT. The preview's spot below SHOOT would overlap SPRINT on a short screen (the SHOOT row and the SPRINT row are only ~2 radii apart), so they sit in the open space above the cluster instead — still near SHOOT, and the editor lets the user drag them. Plain holds, no swipe, no arrows: FINESSE holds R on its own mask and presses A on SHOOT (a direct finesse shot), POWER holds L+R on its own mask and presses A on SHOOT (a direct Power Shot, no 800 ms ring wait — the ring did not produce a Power Shot in the user's test). Attack only: both are shooting actions.
+        if (fcAttack) {
+            float rSmall = 0.70f * rMed;   // small, clearly smaller than the main buttons (rMed)
+            int power = add(BUTTON, L | R, 0, SHAPE_ROUND, ax - 2.6f * rMed, ay - 2.6f * rMed, rSmall, "POWER");
+            fcPlace(power, FC_POWER, w, h, u);
+            fcStyle(power, FC_C_AMBER, "");   // POWER: L+R+A, no swipe, no arrows
+            int fin = add(BUTTON, R, 0, SHAPE_ROUND, ax - 2.3f * rMed, ay - 0.9f * rMed, rSmall, "FINESSE");
+            fcPlace(fin, FC_FINESSE, w, h, u);
+            fcStyle(fin, FC_C_GREEN, "");   // FINESSE: R+A, no swipe, no arrows
+        }
         // The dribble button (hold R + left stick): in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, DIVE 5.8, and the stick and the tactics D-pad are far to the left. It is a plain hold (no swipe, no arrows), draggable in the editor (role FC_DRIBBLE). It holds R only, standalone, for controlled-sprint dribbling with the left stick — it does NOT shoot and it does NOT finesse (the finesse shot is SHOOT swiped down, R+A). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants.
         int drib = add(BUTTON, R, 0, SHAPE_ROUND, ax - 5.2f * rMed, ay, rMed, "DRIBBLE");
         fcPlace(drib, FC_DRIBBLE, w, h, u);
@@ -474,6 +493,10 @@ final class TouchControls extends View {
         float pr = 20 * d * fcScale;
         int plus = add(BUTTON, PLUS, 0, SHAPE_ROUND, w / 2f, m + pr + 32 * u, pr, "+");
         fcPlace(plus, FC_PLUS, w, h, u);
+        // The X button, top centre right of the show / hide button (mirroring the L·R trigger on its left): a small utility button for menu navigation — X is the menu confirm / action button, and the FC cluster has no X, so menus were unreachable. It is NOT part of the ATK / DEF sets: the same button, same place, in both sets, and it never changes on a flip. A plain press sends X (the button's own mask); in gameplay X is the lobbed pass / cross input, in menus it is the menu X action — the button layer cannot tell which, and does not try to. Draggable in the editor (role FC_X), like the other FC buttons.
+        int xBtn = add(BUTTON, X, 0, SHAPE_ROUND, w / 2f + 110 * u, m + 10 * u, 14 * u, "X");
+        fcPlace(xBtn, FC_X, w, h, u);
+        fcStyle(xBtn, 0xFFFFFFFF, "");   // X: white ring (no set colour), no swipe, no arrows
         // The tactics D-pad, below the left stick: the D-pad changes tactics / mentality in FC 27 and navigates menus. Above the stick has no room
         // on a short screen (the stick already sits high); below it the corner is empty. One cluster, dragged as a unit.
         float dr = 50 * d * fcScale;
@@ -554,7 +577,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        for (int k = 0; k < 11; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
+        for (int k = 0; k < 14; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -567,7 +590,7 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
-        for (int k = 0; k < 11; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_TOGGLE)
+        for (int k = 0; k < 14; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_X)
             String[] w = prefs().getString("fc" + k + "@" + prof, "0 0").split(" ");
             try { fdx[k] = Float.parseFloat(w[0]); fdy[k] = Float.parseFloat(w[1]); }
             catch (RuntimeException e) { fdx[k] = 0; fdy[k] = 0; }
@@ -577,7 +600,7 @@ final class TouchControls extends View {
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        for (int k = 0; k < 11; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
+        for (int k = 0; k < 14; k++) e.putString("fc" + k + "@" + prof, fdx[k] + " " + fdy[k]);
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -890,6 +913,8 @@ final class TouchControls extends View {
         if (haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);   // a light tick on the press, FC Mobile feel: once, on touch-down (poll() does not tick in FC mode, so it never doubles)
         if (role == FC_A && fcAttack) fcPowerStart(s);   // SHOOT: the power-shot ring starts (A is already held — the normal shot is charging)
         if (role == FC_BIG && !fcAttack) fcTackleStart(s);   // defense SPRINT & TACKLE: the finger holds R (a fast sprint) and B taps once on the press (one standing-tackle lunge)
+        if (role == FC_FINESSE) fcFinesseStart(s);   // FINESSE: the finger holds R (the button's own mask) and A goes down on SHOOT — a direct finesse shot, no swipe, no ring
+        if (role == FC_POWER) fcPowerBtnStart(s);   // POWER: the finger holds L+R (the button's own mask) and A goes down on SHOOT — a direct Power Shot, no 800 ms wait
     }
 
     private void fcMove(int id, float x, float y) {
@@ -899,7 +924,7 @@ final class TouchControls extends View {
         int ctl = fcCtl[s];
         if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_MOVE, id, x, y); return; }
         if (fcSent[s] && !fcReleased[s]) send(MotionEvent.ACTION_MOVE, id, x, y);   // a hold's moves go on; a taken-over pointer's do not
-        if (fcRole[ctl] == FC_LR || fcRole[ctl] == FC_DRIBBLE) return;   // the quick L / R buttons and DRIBBLE are plain holds, no swipe: a slide must not mark the touch fired, or the lift would drop it without an UP and strand the input
+        if (fcRole[ctl] == FC_LR || fcRole[ctl] == FC_DRIBBLE || fcRole[ctl] == FC_FINESSE || fcRole[ctl] == FC_POWER || fcRole[ctl] == FC_X) return;   // the quick L / R buttons, DRIBBLE, FINESSE, POWER and X are plain holds, no swipe: a slide must not mark the touch fired, or the lift would drop it without an UP and strand the input
         if (fcFired[s] || fcReleased[s]) return;
         float dx = x - fcX0[s], dy = y - fcY0[s];
         float min = FC_SWIPE_MIN_DP * getResources().getDisplayMetrics().density;
@@ -915,6 +940,8 @@ final class TouchControls extends View {
             if (fcPowerArmed) fcPowerFirePending();   // armed: A goes up FIRST (the shot fires as a Power Shot while L+R are still held), L+R let go shortly after
             else fcPowerStop();   // not armed: L+R let go now, before A — the lift is a normal shot
         }
+        if (s == fcFinesseSlot) fcFinesseEnd();   // FINESSE: A lets go first (the shot fires as a finesse while R is still held), then the real UP releases R
+        if (s == fcPowerBtnSlot) fcPowerBtnEnd();   // POWER: A lets go first (the shot fires as a Power Shot while L+R are still held), then the real UP releases L+R
         int ctl = fcCtl[s];
         if (fcReleased[s]) { fcDrop(s); return; }   // the gesture already let go in the host
         if (fcSent[s]) { send(MotionEvent.ACTION_UP, id, x, y); fcDrop(s); if (fcRole[ctl] == FC_LR) fcLrMaybeHide(); return; }
@@ -1048,6 +1075,43 @@ final class TouchControls extends View {
         }
         if (fcTackleSyn >= 0) { fcSynFree(fcTackleSyn, 1); fcTackleSyn = -1; }
         fcTackleSlot = -1;
+    }
+
+    /** The separate FINESSE button pressed: the finger already holds R (the button's own mask); A goes down on the SHOOT control with one synthetic pointer — a direct finesse shot, no swipe, no ring. If A is already held by a real finger on SHOOT, no synthetic pointer is used (R+A is already held, and the real finger's lift releases A). */
+    private void fcFinesseStart(int s) {
+        fcFinesseSlot = s;
+        if (fcShoot < 0 || fcTracked(fcShoot)) return;   // no SHOOT control, or A already held by a real finger: nothing to add
+        int slot = fcSynAlloc(1);
+        if (slot < 0) return;   // no synthetic pointer free: the hold is still R only (a normal shot, not a finesse) — the button shows pressed but the finesse does not fire
+        fcFinesseSyn = slot;
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + slot, fcShoot, 0, 0);
+        poll();
+    }
+    /** The FINESSE lift: A lets go first (the shot fires as a finesse while R is still held), then the real UP (the caller's job) releases R. A no-op when no synthetic A was held. */
+    private void fcFinesseEnd() {
+        if (fcFinesseSyn < 0) { fcFinesseSlot = -1; return; }
+        if (fcShoot >= 0) fcSendSyn(MotionEvent.ACTION_UP, 100 + fcFinesseSyn, fcShoot, 0, 0);
+        fcSynFree(fcFinesseSyn, 1);
+        fcFinesseSyn = -1; fcFinesseSlot = -1;
+        poll();
+    }
+    /** The separate POWER button pressed: the finger already holds L+R (the button's own mask); A goes down on the SHOOT control with one synthetic pointer — a direct Power Shot, no 800 ms ring wait (the ring did not produce a Power Shot in the user's test). If A is already held by a real finger on SHOOT, no synthetic pointer is used. */
+    private void fcPowerBtnStart(int s) {
+        fcPowerBtnSlot = s;
+        if (fcShoot < 0 || fcTracked(fcShoot)) return;   // no SHOOT control, or A already held by a real finger: nothing to add
+        int slot = fcSynAlloc(1);
+        if (slot < 0) return;   // no synthetic pointer free: the hold is still L+R only (no shot fires) — the button shows pressed but the Power Shot does not fire
+        fcPowerBtnSyn = slot;
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + slot, fcShoot, 0, 0);
+        poll();
+    }
+    /** The POWER lift: A lets go first (the shot fires as a Power Shot while L+R are still held), then the real UP (the caller's job) releases L+R. A no-op when no synthetic A was held. */
+    private void fcPowerBtnEnd() {
+        if (fcPowerBtnSyn < 0) { fcPowerBtnSlot = -1; return; }
+        if (fcShoot >= 0) fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerBtnSyn, fcShoot, 0, 0);
+        fcSynFree(fcPowerBtnSyn, 1);
+        fcPowerBtnSyn = -1; fcPowerBtnSlot = -1;
+        poll();
     }
 
     /** A modifier held with a button (chip L+A, driven pass R+B, through lob L+Y): the real pointer lets go, the modifier goes down, the button taps, the modifier lets go */
