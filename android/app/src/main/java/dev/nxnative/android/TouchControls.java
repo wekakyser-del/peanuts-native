@@ -33,7 +33,7 @@ import java.util.Arrays;
  * hide button or the panel's handle (Back or the gamepad's Home button opens the panel), and everything comes back when the last one goes; On keeps them with a gamepad
  * too; Off never draws them, and every touch is the game's touchscreen.
  * FC Mobile buttons (EA SPORTS FC 27 only, title 0100C49025D3E000): a minimal set of big thumb buttons in the shape of FC Mobile's, two sets (attack /
- * defense) at the same positions, flipped by a small ATK / DEF toggle at the top centre. Their size is the panel's "FC button size" (70..130 %,
+ * defense) at the same positions, flipped by a small ATK / DEF toggle at the bottom centre. Their size is the panel's "FC button size" (70..130 %,
  * 100 % the screenshots' size), and the layout editor drags each one on its own (kept per screen shape). A small + button at the top centre opens the
  * game's pause menu, a tactics D-pad below the left stick changes tactics / mentality and navigates menus, and the panel's "FC Mobile buttons" switch
  * turns the whole overlay off for the standard 6-group layout (menus). A small L·R trigger at the top centre shows two plain L and R buttons for
@@ -50,7 +50,7 @@ final class TouchControls extends View {
     private static final int SHAPE_ROUND = 0, SHAPE_SHOULDER = 1;
     private static final String FC_TITLE_ID = "0100C49025D3E000";   // EA SPORTS FC 27: the only title the FC Mobile overlay is for
     static boolean isFcMobileGame(String titleId) { return FC_TITLE_ID.equals(titleId); }
-    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the strafe-dribble button); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_DRIBBLE (size 10)
+    private static final int FC_LS = 0, FC_A = 1, FC_MID = 2, FC_LOW = 3, FC_BIG = 4, FC_PLUS = 5, FC_DPAD = 6, FC_LR = 7, FC_DIVE = 8, FC_DRIBBLE = 9, FC_NONE = -1;   // a control's role in the FC layout (the pause button, the tactics D-pad, the quick L / R buttons, the goalkeeper dive button, the dribble button, hold R); FC_LR is fixed, so it has no drag offset, and the fdx/fdy arrays run FC_LS..FC_DRIBBLE (size 10)
     private static final int FC_SWIPE_MIN_DP = 28;   // a move past this is a swipe, not a tap
     private static final int FC_TAP_HOLD_MS = 90;    // how long a scripted tap holds its button
     private static final int FC_POWER_MS = 800;   // the SHOOT hold that arms the power shot (the charge ring fills over this long)
@@ -342,7 +342,7 @@ final class TouchControls extends View {
                 }
         groups(w, h, u);
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
-        if (fcMobile && fcOn) { fcTr = 21 * u; fcTx = tx + 5 * tr + fcTr; fcTy = ty; }   // the set toggle, right of the show / hide button: 50 % bigger than before (14u → 21u) so a swipe on it is easy to land
+        if (fcMobile && fcOn) { fcTr = 21 * u; fcTx = w / 2f; fcTy = h - m - fcTr; }   // the set toggle, bottom centre (it was top centre, but the emulator's own buttons cover it there so the user cannot tap or drag it): 50 % bigger than before (14u → 21u) so a swipe on it is easy to land; the open space between the stick and the cluster, clear of both and of the tactics D-pad
         if (fcMobile && fcOn) { fcQTr = 14 * u; fcQTx = tx - 110 * u; fcQTy = ty; }   // the L / R trigger, left of the show / hide button (the quick buttons flank it)
         // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
         float[] f = new float[n * 6];
@@ -364,15 +364,18 @@ final class TouchControls extends View {
      *  top centre and a tactics D-pad below the left stick, plus the hidden helpers the scripted gestures press (R, L, X, Y, a second B, the right
      *  stick) far off the view. The quick L / R buttons sit at the top centre left of the show / hide button, but only while the trigger has shown
      *  them (fcLrShown). A purple DIVE button sits above the top-right button, in both sets, for penalties: a swipe flicks the right stick that way
-     *  (a dive), a tap stays central. A pink DRIBBLE button sits two spacings left of SHOOT on the stick's row, in both sets: hold it for strafe
-     *  dribbling (L + left stick), a plain hold with no swipe. Positions follow the FC Mobile screenshots: the
+     *  (a dive), a tap stays central. A pink DRIBBLE button sits two spacings left of SHOOT on the stick's row, in both sets: hold it (R) and move
+     *  with the left stick for controlled-sprint dribbling, a plain hold with no swipe. Positions follow the FC Mobile screenshots: the
      *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
-     *  button sizes are thumb-sized (48-62 layout units, against 25 for a standard face button), scaled by the panel's FC button size (70..130 %,
-     *  100 % the screenshots' size); the layout unit is 1/135 inch, so they keep their physical size whatever the display. Each button also
+     *  button sizes are thumb-sized (48-69 layout units, against 25 for a standard face button), scaled by the panel's FC button size (70..130 %,
+     *  100 % the screenshots' size); the layout unit is 1/135 inch, so they keep their physical size whatever the display. SHOOT is the biggest
+     *  button in the cluster (FC Mobile: the top-right button is the largest). The buttons look like FC Mobile's: a dark semi-transparent fill,
+     *  a thick coloured ring in the button's FC colour, a thin light inner rim, a white bold label, and the swipe arrows inside; pressed, a button
+     *  depresses, its fill brightens toward its colour, and its ring glows, with a light haptic tick. Each button also
      *  carries the user's drag offset from the layout editor, kept per screen shape. */
     private void layoutFc(int w, int h, float d, float m, float y0, float bh, float bar) {
         float u = unit();
-        float rStick = 60 * d, rBig = 62 * d * fcScale, rMed = 48 * d * fcScale;
+        float rStick = 60 * d, rBig = 62 * d * fcScale, rMed = 48 * d * fcScale, rShoot = rBig * 1.08f;   // SHOOT is the biggest button in the cluster (FC Mobile: the top-right button is the largest), a little larger than the big sprint button; 1.08 (not more) so it stays clear of DIVE above it, which is clamped to the top edge on a short screen
         float lx = Math.max(m + rStick, bar / 2), ly = Math.max(y0 + bh * 0.45f, y0 + m + rStick);
         fcLs = add(STICK, 0, 0, SHAPE_ROUND, lx, ly, rStick, "");
         fcPlace(fcLs, FC_LS, w, h, u);
@@ -382,12 +385,12 @@ final class TouchControls extends View {
         float px = mx - 0.4f * rMed, py = h - m - rBig;          // the low button, on the sprint button's row
         int a, mid, low, big;
         if (fcAttack) {
-            a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rMed, "SHOOT");
+            a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rShoot, "SHOOT");
             mid = add(BUTTON, Y, 0, SHAPE_ROUND, mx, my, rMed, "THROUGH");
             low = add(BUTTON, B, 0, SHAPE_ROUND, px, py, rBig, "PASS");
             big = add(BUTTON, R, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT");
         } else {
-            a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rMed, "SLIDE");
+            a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rShoot, "SLIDE");
             mid = add(BUTTON, R, 0, SHAPE_ROUND, mx, my, rMed, "2ND DEF");
             low = add(BUTTON, L, 0, SHAPE_ROUND, px, py, rMed, "SWITCH");
             big = add(BUTTON, R | B, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");
@@ -398,7 +401,7 @@ final class TouchControls extends View {
         fcPlace(big, FC_BIG, w, h, u);
         if (fcAttack) {
             fcStyle(a, FC_C_RED, "\u2190 \u2192 \u2191 \u2193");      // SHOOT: fake shot L/R, finesse down, chip up
-            fcStyle(mid, FC_C_BLUE, "\u2191 \u2192 \u2193 \u2190");   // THROUGH: lobbed up, precision right, driven down, lofted left
+            fcStyle(mid, FC_C_BLUE, "\u2191 \u2192 \u2193 \u2190");   // THROUGH: lobbed up, precision right + trigger run, driven down, lofted left
             fcStyle(low, FC_C_GREEN, "\u2191 \u2192 \u2193 \u2190");  // PASS: cross up, driven right, lofted down, pass and go left
             fcStyle(big, FC_C_AMBER, "\u2197");                     // SPRINT+SKILL: any swipe is a skill move
         } else {
@@ -411,13 +414,13 @@ final class TouchControls extends View {
         int dive = add(BUTTON, 0, 0, SHAPE_ROUND, ax, ay - 2.6f * rMed, rMed, "DIVE");
         fcPlace(dive, FC_DIVE, w, h, u);
         fcStyle(dive, FC_C_PURPLE, "\u2190 \u2192 \u2191 \u2193");   // DIVE: a dive in the swipe's direction
-        // The strafe-dribble button (hold L + left stick): in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, DIVE 5.8, and the stick and the tactics D-pad are far to the left. It is a plain hold (no swipe, no arrows), draggable in the editor (role FC_DRIBBLE). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants.
-        int drib = add(BUTTON, L, 0, SHAPE_ROUND, ax - 5.2f * rMed, ay, rMed, "DRIBBLE");
+        // The dribble button (hold R + left stick): in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, DIVE 5.8, and the stick and the tactics D-pad are far to the left. It is a plain hold (no swipe, no arrows), draggable in the editor (role FC_DRIBBLE). It holds R only, standalone, for controlled-sprint dribbling with the left stick — it does NOT shoot and it does NOT finesse (the finesse shot is SHOOT swiped down, R+A). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants.
+        int drib = add(BUTTON, R, 0, SHAPE_ROUND, ax - 5.2f * rMed, ay, rMed, "DRIBBLE");
         fcPlace(drib, FC_DRIBBLE, w, h, u);
-        fcStyle(drib, FC_C_PINK, "");   // DRIBBLE: hold L, no swipe, no arrows
-        // The pause button (+), top centre right of the set toggle (the toggle's centre is w/2 + 50u + 21u, so this is its centre + its 21u radius + the same 14u gap as before + this button's radius): a plain tap, no gestures
+        fcStyle(drib, FC_C_PINK, "");   // DRIBBLE: hold R, no swipe, no arrows
+        // The pause button (+), top centre below the show / hide button (the toggle left the top for the bottom, so the pause returns to the centre: exactly w/2 at the top row would cover the show / hide button at (w/2, 24u), so it sits below it, still top centre, clear of it and of the L·R trigger): a plain tap, no gestures
         float pr = 20 * d * fcScale;
-        int plus = add(BUTTON, PLUS, 0, SHAPE_ROUND, w / 2f + (50 + 21 + 21 + 14) * u + pr, 24 * u, pr, "+");
+        int plus = add(BUTTON, PLUS, 0, SHAPE_ROUND, w / 2f, m + pr + 32 * u, pr, "+");
         fcPlace(plus, FC_PLUS, w, h, u);
         // The tactics D-pad, below the left stick: the D-pad changes tactics / mentality in FC 27 and navigates menus. Above the stick has no room
         // on a short screen (the stick already sits high); below it the corner is empty. One cluster, dragged as a unit.
@@ -731,7 +734,7 @@ final class TouchControls extends View {
             if ((pressed[i] & ~prev[i]) != 0) tick = true;
             prev[i] = pressed[i];
         }
-        if (tick && haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        if (tick && haptics && !(fcMobile && fcOn)) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);   // the standard layout ticks here; FC mode ticks in fcDown (once, on touch-down), so poll() does not double it
         if (changed) invalidate();
     }
 
@@ -818,6 +821,7 @@ final class TouchControls extends View {
         if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_DOWN, id, x, y); fcSent[s] = true; return; }
         send(MotionEvent.ACTION_DOWN, id, x, y);   // every button: the press starts at once, no waiting
         fcSent[s] = true;
+        if (haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);   // a light tick on the press, FC Mobile feel: once, on touch-down (poll() does not tick in FC mode, so it never doubles)
         if (role == FC_A && fcAttack) fcPowerStart(s);   // SHOOT: the power-shot ring starts (A is already held — the normal shot is charging)
     }
 
@@ -864,7 +868,7 @@ final class TouchControls extends View {
             else fcCombo(s, fcL, ctl);                   // pass and go: L+B
         } else if (role == FC_MID && fcAttack) {
             if (up) fcCombo(s, fcL, ctl);                // lobbed through: L+Y
-            else if (right) fcCombo(s, fcR, ctl);        // precision / threaded through: R+Y
+            else if (right) fcThroughRun(s, ctl);        // precision through + trigger run: L tap, then R+Y — VERIFY by testing
             else if (down) fcCombo2(s, fcL, fcR, ctl);   // driven through: L+R+Y, three buttons at once — VERIFY by testing
             else fcDoublePress(s, ctl);                  // lofted through: Y twice, scripted (not a user double-tap) — VERIFY by testing
         } else if (role == FC_MID) {
@@ -973,6 +977,20 @@ final class TouchControls extends View {
             {0, 1, MotionEvent.ACTION_UP, mod2, 0, 0},
             {0, 0, MotionEvent.ACTION_UP, mod1, 0, 0},
         }, 3);
+    }
+
+    /** THROUGH swiped right: a forward run AND a precision through — L taps first (a teammate starts running forward), then R+Y (the precision / threaded through). The run starts before the ball is played, so the teammate is moving into space when it arrives. VERIFY by testing that a teammate runs forward and the through ball is played to them. */
+    private void fcThroughRun(int s, int ctl) {
+        if (fcL < 0 || fcR < 0 || ctl < 0) return;
+        fcRelease(s);
+        fcPlay(new int[][] {
+            {0, 0, MotionEvent.ACTION_DOWN, fcL, 0, 0},          // L tap: trigger a forward run
+            {FC_TAP_HOLD_MS, 0, MotionEvent.ACTION_UP, fcL, 0, 0},
+            {0, 0, MotionEvent.ACTION_DOWN, fcR, 0, 0},          // R held, then Y: the precision through
+            {0, 1, MotionEvent.ACTION_DOWN, ctl, 0, 0},
+            {FC_SEQ_HOLD_MS, 1, MotionEvent.ACTION_UP, ctl, 0, 0},
+            {0, 0, MotionEvent.ACTION_UP, fcR, 0, 0},
+        }, 2);
     }
 
     /** SWITCH swiped: the right stick flicks that way (the real pointer lets go of L first, so the flick alone switches) */
@@ -1110,27 +1128,51 @@ final class TouchControls extends View {
         if (fcMobile && fcOn) drawFcQrTrig(c);
     }
 
-    /** The attack / defense toggle (top centre, right of the show / hide button): a small circle reading ATK or DEF, green on attack, red on defense */
+    /** The attack / defense toggle (bottom centre): a small circle reading ATK or DEF, green on attack, red on defense. FC Mobile style: dark fill, a thick coloured ring, a thin light inner rim. Pressed, it depresses (0.92x), its fill brightens toward its colour, and the ring glows. */
     private void drawFcToggle(Canvas c) {
         int tc = fcAttack ? FC_C_GREEN : FC_C_RED;
-        fill.setColor(Color.argb(alpha(0.55f), Color.red(tc), Color.green(tc), Color.blue(tc)));
-        c.drawCircle(fcTx, fcTy, fcTr, fill);
-        line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
-        c.drawCircle(fcTx, fcTy, fcTr, line);
+        boolean pressed = fcToggleId >= 0;
+        float tr = pressed ? fcTr * 0.92f : fcTr;   // pressed: visibly depressed (the touch area is unchanged — only the drawn circle shrinks)
+        if (pressed) fill.setColor(Color.argb(alpha(0.85f), Color.red(tc), Color.green(tc), Color.blue(tc)));
+        else fill.setColor(Color.argb(alpha(0.75f), 0, 0, 0));
+        c.drawCircle(fcTx, fcTy, tr, fill);
+        float ringW = pressed ? Math.max(5f, tr * 0.14f) : Math.max(4f, tr * 0.10f);   // pressed: thicker, it glows
+        ring.setColor(Color.argb(alpha(pressed ? 1f : 0.95f), Color.red(tc), Color.green(tc), Color.blue(tc)));
+        ring.setStrokeWidth(ringW);
+        c.drawCircle(fcTx, fcTy, tr - ringW / 2, ring);
+        line.setColor(Color.argb(alpha(0.6f), 255, 255, 255));
+        c.drawCircle(fcTx, fcTy, tr - ringW - 2f, line);
+        if (pressed) {   // a bright glow ring around the depressed toggle
+            ring.setColor(Color.argb(alpha(0.85f), 255, 255, 255));
+            ring.setStrokeWidth(Math.max(3f, fcTr * 0.07f));
+            c.drawCircle(fcTx, fcTy, fcTr * 1.08f, ring);
+        }
         text.setColor(Color.argb(alpha(1f), 255, 255, 255));
-        text.setTextSize(fcTr * 0.95f);
+        text.setTextSize(tr * 0.95f);
         c.drawText(fcAttack ? "ATK" : "DEF", fcTx, fcTy - (text.descent() + text.ascent()) / 2, text);
     }
     private boolean onFcToggle(float x, float y) { float dx = x - fcTx, dy = y - fcTy, g = fcTr * 1.6f; return fcMobile && dx * dx + dy * dy <= g * g; }
 
-    /** The L / R trigger (top centre, left of the show / hide button): a small circle reading L·R, brighter while the pair is out */
+    /** The L / R trigger (top centre, left of the show / hide button): a small circle reading L·R, brighter while the pair is out. FC Mobile style: dark fill, a thick white ring, a thin light inner rim. Pressed, it depresses (0.92x) and glows, like the buttons. */
     private void drawFcQrTrig(Canvas c) {
-        fill.setColor(Color.argb(alpha(fcLrShown ? 0.55f : 0.35f), 0, 0, 0));
-        c.drawCircle(fcQTx, fcQTy, fcQTr, fill);
-        line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
-        c.drawCircle(fcQTx, fcQTy, fcQTr, line);
+        boolean pressed = fcQrTrigId >= 0;
+        float qtr = pressed ? fcQTr * 0.92f : fcQTr;   // pressed: visibly depressed (the touch area is unchanged — only the drawn circle shrinks)
+        if (pressed) fill.setColor(Color.argb(alpha(0.55f), 255, 255, 255));
+        else fill.setColor(Color.argb(alpha(fcLrShown ? 0.75f : 0.5f), 0, 0, 0));
+        c.drawCircle(fcQTx, fcQTy, qtr, fill);
+        float ringW = pressed ? Math.max(5f, qtr * 0.14f) : Math.max(4f, qtr * 0.10f);   // pressed: thicker, it glows
+        ring.setColor(Color.argb(alpha(pressed ? 1f : 0.95f), 255, 255, 255));
+        ring.setStrokeWidth(ringW);
+        c.drawCircle(fcQTx, fcQTy, qtr - ringW / 2, ring);
+        line.setColor(Color.argb(alpha(0.6f), 255, 255, 255));
+        c.drawCircle(fcQTx, fcQTy, qtr - ringW - 2f, line);
+        if (pressed) {   // a bright glow ring around the depressed trigger
+            ring.setColor(Color.argb(alpha(0.85f), 255, 255, 255));
+            ring.setStrokeWidth(Math.max(3f, fcQTr * 0.07f));
+            c.drawCircle(fcQTx, fcQTy, fcQTr * 1.08f, ring);
+        }
         text.setColor(Color.argb(alpha(1f), 255, 255, 255));
-        text.setTextSize(fcQTr * 0.8f);
+        text.setTextSize(qtr * 0.8f);
         c.drawText("L·R", fcQTx, fcQTy - (text.descent() + text.ascent()) / 2, text);
     }
     private boolean onFcQrTrig(float x, float y) { float dx = x - fcQTx, dy = y - fcQTy, g = fcQTr * 1.6f; return fcMobile && fcOn && dx * dx + dy * dy <= g * g; }
@@ -1178,45 +1220,66 @@ final class TouchControls extends View {
             if (fcHidden[i]) continue;   // a helper: drawn nowhere, pressed only by a scripted gesture
             boolean held = pressed[i] != 0;
             int fc = fcColor[i];
+            boolean isFc = fcRole[i] != FC_NONE;   // an FC Mobile button (the stick and D-pad set their own fill, so this only matters for the buttons below)
             if (i == pc && fcPowerArmed) fill.setColor(Color.argb(alpha(0.85f), 255, 109, 0));   // power shot armed: bright orange glow (wins over the held-white)
+            else if (held && fc != 0) fill.setColor(Color.argb(alpha(0.85f), Color.red(fc), Color.green(fc), Color.blue(fc)));   // held FC button: brightens toward its own colour
             else if (held) fill.setColor(Color.argb(alpha(0.55f), 255, 255, 255));   // held: bright toward white, as the standard buttons
-            else if (fc != 0) fill.setColor(Color.argb(alpha(0.55f), Color.red(fc), Color.green(fc), Color.blue(fc)));   // an FC action button: its own color, readable over the game
+            else if (isFc) fill.setColor(Color.argb(alpha(0.75f), 0, 0, 0));   // an FC button at rest: dark semi-transparent, near-black — the colour lives in the ring, FC Mobile style
             else fill.setColor(Color.argb(alpha(0.35f), 0, 0, 0));
             line.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
             if (kind[i] == STICK) drawStick(c, i);
             else if (kind[i] == DPAD) drawDpad(c, i);
             else {
+                // Pressed, the button visibly depresses (0.92x) and glows — FC Mobile / eFootball feel, on top of the brightened fill. The touch area is unchanged: only the drawn button shrinks, and the label and arrows scale with it so they stay aligned and visible.
+                float rr = held ? r[i] * 0.92f : r[i];
+                boolean isFcBtn = fcRole[i] != FC_NONE;   // an FC Mobile button: dark fill, coloured ring, inner rim (the standard buttons keep the plain black fill and white outline)
+                int ringCol = fcColor[i] != 0 ? fcColor[i] : 0xFFFFFFFF;   // the ring colour: the button's FC colour, or white for the plain FC buttons (pause, quick L/R)
                 if (shape[i] == SHAPE_SHOULDER) {
-                    rect.set(cx[i] - r[i], cy[i] - r[i] * 0.62f, cx[i] + r[i], cy[i] + r[i] * 0.62f);
-                    c.drawRoundRect(rect, r[i] * 0.5f, r[i] * 0.5f, fill);
-                    c.drawRoundRect(rect, r[i] * 0.5f, r[i] * 0.5f, line);
+                    rect.set(cx[i] - rr, cy[i] - rr * 0.62f, cx[i] + rr, cy[i] + rr * 0.62f);
+                    c.drawRoundRect(rect, rr * 0.5f, rr * 0.5f, fill);
+                    c.drawRoundRect(rect, rr * 0.5f, rr * 0.5f, line);
                 } else {
-                    c.drawCircle(cx[i], cy[i], r[i], fill);
-                    c.drawCircle(cx[i], cy[i], r[i], line);
+                    c.drawCircle(cx[i], cy[i], rr, fill);
+                    if (isFcBtn) {
+                        // The FC Mobile ring: thick, in the button's colour, just inside the edge; a thin light rim inside it for the glossy, slightly raised look
+                        float ringW = held ? Math.max(5f, rr * 0.14f) : Math.max(4f, rr * 0.10f);   // pressed: thicker, it glows
+                        ring.setColor(Color.argb(alpha(held ? 1f : 0.95f), Color.red(ringCol), Color.green(ringCol), Color.blue(ringCol)));
+                        ring.setStrokeWidth(ringW);
+                        c.drawCircle(cx[i], cy[i], rr - ringW / 2, ring);
+                        line.setColor(Color.argb(alpha(0.6f), 255, 255, 255));
+                        c.drawCircle(cx[i], cy[i], rr - ringW - 2f, line);
+                    } else {
+                        c.drawCircle(cx[i], cy[i], rr, line);
+                    }
+                }
+                if (held) {   // a bright glow ring around the depressed button
+                    ring.setColor(Color.argb(alpha(0.85f), 255, 255, 255));
+                    ring.setStrokeWidth(Math.max(3f, r[i] * 0.07f));
+                    c.drawCircle(cx[i], cy[i], r[i] * 1.08f, ring);
                 }
                 text.setColor(held ? Color.argb(alpha(1f), 0, 0, 0) : Color.argb(alpha(1f), 255, 255, 255));
                 // A label in lines ("SPRINT\n& TACKLE"), shrunk until its longest line fits the circle
                 String[] lines = label[i].split("\n", -1);
                 boolean arrows = fcArrow[i] != null && !fcArrow[i].isEmpty();
-                float ts = r[i] * (label[i].length() > 1 ? 0.72f : 0.95f);
+                float ts = rr * (label[i].length() > 1 ? 0.72f : 0.95f);
                 if (arrows) ts *= 0.8f;   // make room for the arrow row below the label
                 text.setTextSize(ts);
                 float widest = 0; for (String ln : lines) widest = Math.max(widest, text.measureText(ln));
-                while (widest > r[i] * 1.7f && ts > r[i] * 0.3f) { ts *= 0.9f; text.setTextSize(ts); widest = 0; for (String ln : lines) widest = Math.max(widest, text.measureText(ln)); }
-                float lift = arrows ? r[i] * 0.22f : 0;   // lift the label so the arrows fit below it
+                while (widest > rr * 1.7f && ts > rr * 0.3f) { ts *= 0.9f; text.setTextSize(ts); widest = 0; for (String ln : lines) widest = Math.max(widest, text.measureText(ln)); }
+                float lift = arrows ? rr * 0.22f : 0;   // lift the label so the arrows fit below it
                 for (int k = 0; k < lines.length; k++) {
                     float yy = cy[i] + (k - (lines.length - 1) / 2f) * ts * 1.15f - (text.descent() + text.ascent()) / 2 - lift;
                     c.drawText(lines[k], cx[i], yy, text);
                 }
-                if (arrows) {   // the swipe arrows, small and white, in a row below the label (the label's own color when held, so they stay visible)
-                    text.setTextSize(r[i] * 0.32f);
-                    c.drawText(fcArrow[i], cx[i], cy[i] + r[i] * 0.58f - (text.descent() + text.ascent()) / 2, text);
+                if (arrows) {   // the swipe arrows, small and white, in a row below the label (the label's own color when held, so they stay visible); they scale with the button when it depresses
+                    text.setTextSize(rr * 0.32f);
+                    c.drawText(fcArrow[i], cx[i], cy[i] + rr * 0.58f - (text.descent() + text.ascent()) / 2, text);
                 }
                 if (i == pc) {   // the power-shot ring: fills over 800 ms, a full circle when armed
-                    float rr = r[i] * 1.15f;
-                    rect.set(cx[i] - rr, cy[i] - rr, cx[i] + rr, cy[i] + rr);
+                    float prr = rr * 1.15f;
+                    rect.set(cx[i] - prr, cy[i] - prr, cx[i] + prr, cy[i] + prr);
                     ring.setColor(Color.argb(alpha(0.95f), 255, 109, 0));
-                    ring.setStrokeWidth(Math.max(3f, r[i] * 0.09f));
+                    ring.setStrokeWidth(Math.max(3f, rr * 0.09f));
                     c.drawArc(rect, -90, (fcPowerArmed ? 360 : pFrac * 360), false, ring);
                 }
             }
