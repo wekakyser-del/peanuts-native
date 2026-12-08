@@ -131,8 +131,10 @@ final class TouchControls extends View {
     private boolean fcMobile;   // this game is FC 27: the FC Mobile overlay instead of the 6-group one
     private boolean fcAttack = true;   // the set showing now (kept per title)
     private boolean fcOn = true;   // the FC Mobile overlay is on (the panel's "FC Mobile buttons" switch); off: the standard 6-group layout, for menus
-    private final float[] fdx = new float[FC_ROLES], fdy = new float[FC_ROLES];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size FC_ROLES for roles FC_LS..FC_X (the v2 code had size 8 with the dive role = 8, so placing the dive read fdx[8] out of bounds — the count and the highest role must never drift apart again)
+    private final float[] fdx = new float[FC_ROLES], fdy = new float[FC_ROLES], fcSize = new float[FC_ROLES];   // an FC button's drag offset, layout units, kept per screen shape (the editor); size FC_ROLES for roles FC_LS..FC_X (the v2 code had size 8 with the dive role = 8, so placing the dive read fdx[8] out of bounds — the count and the highest role must never drift apart again)
     private int fcDragCtl = -1;   // the FC control the editor is dragging, -1 none
+    private float fcPinchD0, fcPinchS0;
+    private int fcPinchRole = -1;
     private boolean fcDragToggle = false;   // the editor is dragging the ATK / DEF toggle (it is not a control, so it has its own drag flag, not fcDragCtl)
     private final boolean[] fcHidden = new boolean[MAX];   // a control no real touch reaches (a helper the gestures press)
     private final int[] fcRole = new int[MAX];   // FC_LS / FC_A / FC_MID / FC_LOW / FC_BIG, FC_NONE for a helper
@@ -613,6 +615,7 @@ final class TouchControls extends View {
     private void fcPlace(int ctl, int role, int w, int h, float u) {
         if (ctl < 0) return;
         fcRole[ctl] = role;
+        r[ctl] *= Math.max(0.65f, Math.min(1.6f, fcSize[role]));
         cx[ctl] += fdx[role] * u; cy[ctl] += fdy[role] * u;
         cx[ctl] = Math.max(r[ctl], Math.min(w - r[ctl], cx[ctl]));
         cy[ctl] = Math.max(r[ctl], Math.min(h - r[ctl], cy[ctl]));
@@ -653,7 +656,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        for (int k = 0; k < FC_ROLES; k++) if (fdx[k] != 0 || fdy[k] != 0) return true;   // an FC button dragged from its place
+        for (int k = 0; k < FC_ROLES; k++) if (fdx[k] != 0 || fdy[k] != 0 || Math.abs(fcSize[k] - 1f) > 0.001f) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -666,17 +669,19 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
+        for (int k = 0; k < FC_ROLES; k++) fcSize[k] = 1f;
         for (int k = 0; k < FC_ROLES; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_X); v13 keys ("fc13_") so v12 offsets for the removed / renumbered roles (DIVE, DRIBBLE, TOGGLE, X) never land on the wrong button
             String[] w = prefs().getString("fc13_" + k + "@" + prof, "0 0").split(" ");
             try { fdx[k] = Float.parseFloat(w[0]); fdy[k] = Float.parseFloat(w[1]); }
             catch (RuntimeException e) { fdx[k] = 0; fdy[k] = 0; }
+            try { fcSize[k] = Math.max(0.65f, Math.min(1.6f, prefs().getFloat("fcSize13_" + k + "@" + prof, 1f))); } catch (RuntimeException e) { fcSize[k] = 1f; }
         }
     }
 
     private void saveLayout() {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
-        for (int k = 0; k < FC_ROLES; k++) e.putString("fc13_" + k + "@" + prof, fdx[k] + " " + fdy[k]);
+        for (int k = 0; k < FC_ROLES; k++) { e.putString("fc13_" + k + "@" + prof, fdx[k] + " " + fdy[k]); e.putFloat("fcSize13_" + k + "@" + prof, fcSize[k]); }
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -709,13 +714,13 @@ final class TouchControls extends View {
     }
 
     private void endEditLayout() {
-        editing = false; dragG = -1; dragId = -1; pinchId = -1; fcDragCtl = -1; fcDragToggle = false;
+        editing = false; dragG = -1; dragId = -1; pinchId = -1; fcPinchRole = -1; fcDragCtl = -1; fcDragToggle = false;
         saveLayout(); relayout();
         if (onEditEnd != null) onEditEnd.run();
     }
 
     private void resetLayout() {
-        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); Arrays.fill(fdx, 0); Arrays.fill(fdy, 0); placeX = 0.5f; placeY = defY();
+        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); Arrays.fill(fdx, 0); Arrays.fill(fdy, 0); Arrays.fill(fcSize, 1f); placeX = 0.5f; placeY = defY();
         relayout(); saveLayout();
     }
 
@@ -761,7 +766,10 @@ final class TouchControls extends View {
                 return true;
             }
             case MotionEvent.ACTION_POINTER_DOWN:
-                if (dragG >= 0 && dragG < GROUPS && pinchId < 0) {
+                if (fcDragCtl >= 0 && pinchId < 0) {
+                    int j = e.findPointerIndex(dragId);
+                    if (j >= 0) { fcPinchRole = fcRole[fcDragCtl]; pinchId = id; fcPinchD0 = (float) Math.hypot(x - e.getX(j), y - e.getY(j)); fcPinchS0 = fcSize[fcPinchRole]; }
+                } else if (dragG >= 0 && dragG < GROUPS && pinchId < 0) {
                     int j = e.findPointerIndex(dragId);
                     if (j < 0) return true;
                     pinchId = id; pinchD0 = (float) Math.hypot(x - e.getX(j), y - e.getY(j)); pinchS0 = gsc[dragG];
@@ -779,7 +787,13 @@ final class TouchControls extends View {
                     relayout();
                     return true;
                 }
-                if (fcDragCtl >= 0) {   // an FC button dragged: its offset follows the finger, clamped so the button stays inside the view
+                if (fcDragCtl >= 0) {
+                    if (pinchId >= 0 && fcPinchRole >= 0) {
+                        int q = e.findPointerIndex(pinchId), j = e.findPointerIndex(dragId);
+                        if (q >= 0 && j >= 0 && fcPinchD0 > 0) { float dist = (float) Math.hypot(e.getX(j) - e.getX(q), e.getY(j) - e.getY(q)); fcSize[fcPinchRole] = Math.max(0.65f, Math.min(1.6f, fcPinchS0 * dist / fcPinchD0)); relayout(); }
+                        return true;
+                    }
+                    // A single finger moves the selected control.
                     int j = e.findPointerIndex(dragId);
                     if (j < 0) return true;
                     float mx = e.getX(j), my = e.getY(j), u = unit();
@@ -809,7 +823,7 @@ final class TouchControls extends View {
                 return true;
             }
             case MotionEvent.ACTION_POINTER_UP:
-                if (id == pinchId) pinchId = -1;
+                if (id == pinchId) { pinchId = -1; fcPinchRole = -1; saveLayout(); }
                 else if (id == dragId) { dragG = -1; dragId = -1; pinchId = -1; if (fcDragCtl >= 0) { fcDragCtl = -1; saveLayout(); } if (fcDragToggle) { fcDragToggle = false; saveLayout(); } }
                 return true;
             case MotionEvent.ACTION_UP:
