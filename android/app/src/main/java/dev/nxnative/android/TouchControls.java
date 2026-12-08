@@ -1107,10 +1107,13 @@ final class TouchControls extends View {
             else if (down) fcDoublePress(s, ctl);        // lofted ground pass: B twice, scripted (not a user double-tap) — VERIFY by testing
             else fcCombo(s, fcL, ctl);                   // pass and go: L+B
         } else if (role == FC_MID && fcAttack) {
-            if (up) fcCombo(s, fcL, ctl);                // lobbed through: L+Y (both go down together, so no lone L is sampled and no run triggers)
-            else if (right) fcCombo(s, fcR, ctl);        // precision through: R+Y, no L in it
-            else if (down) fcCombo2(s, fcL, fcR, ctl);   // driven through: L+R+Y, three buttons at once — VERIFY by testing
-            else fcDoublePress(s, ctl);                  // lofted through: Y twice, scripted (not a user double-tap) — VERIFY by testing
+            if (up) fcCombo(s, fcL, ctl);                // THROUGH up: lobbed through (L+Y)
+            else if (left || right) fcPlay(new int[][] {
+                {0, 0, MotionEvent.ACTION_DOWN, fcL, 0, 0},
+                {FC_RUN_MIN_MS, 0, MotionEvent.ACTION_UP, fcL, 0, 0},
+            }, 1);                                       // THROUGH left/right: forward run
+            else if (down) fcGkRush(s);                  // THROUGH down: goalkeeper rush
+            else fcTapCtl(s, ctl);                       // tap: ground through
         } else if (role == FC_MID) {
             if (up) fcCombo(s, fcL, fcY);                // 2ND DEF up: lobbed through (L+Y)
             else if (down) fcGkRush(s);                 // 2ND DEF down: the keeper comes out
