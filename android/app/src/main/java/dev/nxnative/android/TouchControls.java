@@ -142,7 +142,7 @@ final class TouchControls extends View {
     private final String[] fcArrow = new String[MAX];   // the swipe arrows drawn inside an FC button ("" = none); set in layoutFc(), flips with the set
     private int fcLs = -1, fcR = -1, fcL = -1, fcX = -1, fcY = -1, fcB = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers
     private int fcShoot = -1;   // the SHOOT / SLIDE control (role FC_A): the FINESSE and POWER buttons press A on it with a synthetic pointer, so they need its index
-    private float fcTx, fcTy, fcTr;   // the attack / defense toggle
+    private float fcTx, fcTy, fcTr, fcToggleSize = 1f;   // the attack / defense toggle
     private int fcToggleId = -1;
     private float fcTogX0, fcTogY0;   // where the toggle's finger went down (a left / right swipe past the threshold flips the set at once)
     private boolean fcTogFlipped;   // the toggle already flipped on this touch's swipe (so the lift does not flip it again)
@@ -485,7 +485,7 @@ final class TouchControls extends View {
                 }
         groups(w, h, u);
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
-        if (fcMobile && fcOn) { fcTr = 26 * u; fcTx = w / 2f + fdx[FC_TOGGLE] * u; fcTy = h - m - fcTr + fdy[FC_TOGGLE] * u; fcTx = Math.max(fcTr, Math.min(w - fcTr, fcTx)); fcTy = Math.max(fcTr, Math.min(h - fcTr, fcTy)); }   // the set toggle, bottom centre by default (it was top centre, but the emulator's own buttons cover it there so the user cannot tap or drag it): 26u (was 21u) with a bright outer glow ring in the set colour, so the active set is obvious at a glance and the toggle is never missed; the open space between the stick and the cluster, clear of both and of the tactics D-pad (centre-to-centre 125u from PASS, so the bigger toggle still clears it by ~37u edge-to-edge at 100% size, and the glow ring by ~31u); the editor can drag it (fdx/fdy[FC_TOGGLE]), so its place is the default plus the user's drag offset, clamped inside the view
+        if (fcMobile && fcOn) { fcTr = 26 * u * fcToggleSize; fcTx = w / 2f + fdx[FC_TOGGLE] * u; fcTy = h - m - fcTr + fdy[FC_TOGGLE] * u; fcTx = Math.max(fcTr, Math.min(w - fcTr, fcTx)); fcTy = Math.max(fcTr, Math.min(h - fcTr, fcTy)); }   // the set toggle, bottom centre by default (it was top centre, but the emulator's own buttons cover it there so the user cannot tap or drag it): 26u (was 21u) with a bright outer glow ring in the set colour, so the active set is obvious at a glance and the toggle is never missed; the open space between the stick and the cluster, clear of both and of the tactics D-pad (centre-to-centre 125u from PASS, so the bigger toggle still clears it by ~37u edge-to-edge at 100% size, and the glow ring by ~31u); the editor can drag it (fdx/fdy[FC_TOGGLE]), so its place is the default plus the user's drag offset, clamped inside the view
         if (fcMobile && fcOn) { fcQTr = 14 * u; fcQTx = tx - 110 * u; fcQTy = ty; }   // the L / R trigger, left of the show / hide button (the quick buttons flank it)
         // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
         float[] f = new float[n * 6];
@@ -656,7 +656,8 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        for (int k = 0; k < FC_ROLES; k++) if (fdx[k] != 0 || fdy[k] != 0 || Math.abs(fcSize[k] - 1f) > 0.001f) return true;   // an FC button dragged from its place
+        for (int k = 0; k < FC_ROLES; k++) if (fdx[k] != 0 || fdy[k] != 0 || Math.abs(fcSize[k] - 1f) > 0.001f) return true;
+        if (Math.abs(fcToggleSize - 1f) > 0.001f) return true;   // an FC button dragged from its place
         return placeX != 0.5f || placeY != defY();
     }
 
@@ -669,6 +670,8 @@ final class TouchControls extends View {
         }
         String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
         try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
+        fcToggleSize = 1f;
+        try { fcToggleSize = Math.max(0.65f, Math.min(1.6f, prefs().getFloat("fcToggleSize13@" + prof, 1f))); } catch (RuntimeException e) { fcToggleSize = 1f; }
         for (int k = 0; k < FC_ROLES; k++) fcSize[k] = 1f;
         for (int k = 0; k < FC_ROLES; k++) {   // the FC buttons' drag offsets, one pair a role (FC_LS..FC_X); v13 keys ("fc13_") so v12 offsets for the removed / renumbered roles (DIVE, DRIBBLE, TOGGLE, X) never land on the wrong button
             String[] w = prefs().getString("fc13_" + k + "@" + prof, "0 0").split(" ");
@@ -682,6 +685,7 @@ final class TouchControls extends View {
         SharedPreferences.Editor e = prefs().edit();
         for (int g = 0; g < GROUPS; g++) e.putString("group" + g + "@" + prof, gdx[g] + " " + gdy[g] + " " + gsc[g]);
         for (int k = 0; k < FC_ROLES; k++) { e.putString("fc13_" + k + "@" + prof, fdx[k] + " " + fdy[k]); e.putFloat("fcSize13_" + k + "@" + prof, fcSize[k]); }
+        e.putFloat("fcToggleSize13@" + prof, fcToggleSize);
         e.putString("picture@" + prof, placeX + " " + placeY).commit();   // commit: the game process may end right after (Stop)
     }
 
@@ -720,7 +724,7 @@ final class TouchControls extends View {
     }
 
     private void resetLayout() {
-        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); Arrays.fill(fdx, 0); Arrays.fill(fdy, 0); Arrays.fill(fcSize, 1f); placeX = 0.5f; placeY = defY();
+        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); Arrays.fill(fdx, 0); Arrays.fill(fdy, 0); Arrays.fill(fcSize, 1f); fcToggleSize = 1f; placeX = 0.5f; placeY = defY();
         relayout(); saveLayout();
     }
 
@@ -766,9 +770,9 @@ final class TouchControls extends View {
                 return true;
             }
             case MotionEvent.ACTION_POINTER_DOWN:
-                if (fcDragCtl >= 0 && pinchId < 0) {
+                if ((fcDragCtl >= 0 || fcDragToggle) && pinchId < 0) {
                     int j = e.findPointerIndex(dragId);
-                    if (j >= 0) { fcPinchRole = fcRole[fcDragCtl]; pinchId = id; fcPinchD0 = (float) Math.hypot(x - e.getX(j), y - e.getY(j)); fcPinchS0 = fcSize[fcPinchRole]; }
+                    if (j >= 0) { fcPinchRole = fcDragCtl >= 0 ? fcRole[fcDragCtl] : FC_TOGGLE; pinchId = id; fcPinchD0 = (float) Math.hypot(x - e.getX(j), y - e.getY(j)); fcPinchS0 = fcDragToggle ? fcToggleSize : fcSize[fcPinchRole]; }
                 } else if (dragG >= 0 && dragG < GROUPS && pinchId < 0) {
                     int j = e.findPointerIndex(dragId);
                     if (j < 0) return true;
@@ -776,7 +780,13 @@ final class TouchControls extends View {
                 }
                 return true;
             case MotionEvent.ACTION_MOVE: {
-                if (fcDragToggle) {   // the toggle dragged: its offset follows the finger, clamped so it stays inside the view
+                if (fcDragToggle) {
+                    if (pinchId >= 0) {
+                        int q = e.findPointerIndex(pinchId), j = e.findPointerIndex(dragId);
+                        if (q >= 0 && j >= 0 && fcPinchD0 > 0) { float dist = (float) Math.hypot(e.getX(j) - e.getX(q), e.getY(j) - e.getY(q)); fcToggleSize = Math.max(0.65f, Math.min(1.6f, fcPinchS0 * dist / fcPinchD0)); relayout(); }
+                        return true;
+                    }
+                    // One finger moves the toggle.
                     int j = e.findPointerIndex(dragId);
                     if (j < 0) return true;
                     float mx = e.getX(j), my = e.getY(j), u = unit();
@@ -787,7 +797,7 @@ final class TouchControls extends View {
                     relayout();
                     return true;
                 }
-                if (fcDragCtl >= 0) {
+                if (fcDragToggle) {
                     if (pinchId >= 0 && fcPinchRole >= 0) {
                         int q = e.findPointerIndex(pinchId), j = e.findPointerIndex(dragId);
                         if (q >= 0 && j >= 0 && fcPinchD0 > 0) { float dist = (float) Math.hypot(e.getX(j) - e.getX(q), e.getY(j) - e.getY(q)); fcSize[fcPinchRole] = Math.max(0.65f, Math.min(1.6f, fcPinchS0 * dist / fcPinchD0)); relayout(); }
