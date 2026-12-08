@@ -797,7 +797,7 @@ final class TouchControls extends View {
                     relayout();
                     return true;
                 }
-                if (fcDragToggle) {
+                if (fcDragCtl >= 0) {
                     if (pinchId >= 0 && fcPinchRole >= 0) {
                         int q = e.findPointerIndex(pinchId), j = e.findPointerIndex(dragId);
                         if (q >= 0 && j >= 0 && fcPinchD0 > 0) { float dist = (float) Math.hypot(e.getX(j) - e.getX(q), e.getY(j) - e.getY(q)); fcSize[fcPinchRole] = Math.max(0.65f, Math.min(1.6f, fcPinchS0 * dist / fcPinchD0)); relayout(); }
