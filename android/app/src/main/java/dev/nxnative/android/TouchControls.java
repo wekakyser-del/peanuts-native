@@ -555,7 +555,7 @@ final class TouchControls extends View {
             fcStyle(big, FC_C_AMBER, "\u2197");                     // SPRINT+SKILL: any swipe is a skill move
         } else {
             fcStyle(a, FC_C_RED, "\u2190 \u2191 \u2192");            // SLIDE: deliberate clearance up (X), dive left / right (the right stick flicks that way, for penalties) — the swipe-down standing tackle is GONE (TACKLE is its own button now); the tap stays a slide tackle (A), and when the player has the ball the game reads A as a kick upfield, so the same button clears
-            fcStyle(mid, FC_C_ORANGE, "\u2193");                    // 2ND DEF: GK rush down
+            fcStyle(mid, FC_C_ORANGE, "\u2191 \u2193");             // 2ND DEF: up = lobbed through (L+Y), down = goalkeeper rush
             fcStyle(low, FC_C_TEAL, "\u2190 \u2192 \u2191 \u2193");  // SWITCH: flick toward that player — and pass up (B), for when the player has the ball
             fcStyle(big, FC_C_AMBER, "\u2192");                     // RUN: standing tackle right
         }
@@ -1070,7 +1070,9 @@ final class TouchControls extends View {
         if (s == fcRunSlot) fcRunCancel();   // a swipe on THROUGH takes it over: a pending run is cancelled (and a fired run's L lets go), so the swipe's through variation is clean
         fcFired[s] = true;
         int ctl = fcCtl[s], role = fcRole[ctl];
-        boolean up = -dy > Math.abs(dx), right = dx > Math.abs(dy), down = dy > Math.abs(dx), left = -dx > Math.abs(dy);
+        boolean vertical = Math.abs(dy) >= Math.abs(dx);
+        boolean up = vertical && dy < 0, down = vertical && dy > 0;
+        boolean right = !vertical && dx > 0, left = !vertical && dx < 0;
         if (role == FC_A && fcAttack) {
             if (left || right) fcFakeShot(s, dx, dy);   // a fake shot in that direction: A then B quickly, the stick toward the swipe
             else if (down) fcFinesse(s, ctl);            // finesse: R leads A by 60 ms, the shot holds 280 ms so it lifts and curls
@@ -1086,7 +1088,8 @@ final class TouchControls extends View {
             else if (down) fcCombo2(s, fcL, fcR, ctl);   // driven through: L+R+Y, three buttons at once — VERIFY by testing
             else fcDoublePress(s, ctl);                  // lofted through: Y twice, scripted (not a user double-tap) — VERIFY by testing
         } else if (role == FC_MID) {
-            if (down) fcGkRush(s);                       // 2ND DEF down: the keeper comes out
+            if (up) fcCombo(s, fcL, fcY);                // 2ND DEF up: lobbed through (L+Y)
+            else if (down) fcGkRush(s);                 // 2ND DEF down: the keeper comes out
         } else if (role == FC_LOW) {
             if (up) fcTapCtl(s, fcB);                    // SWITCH up: a pass (B) — the user asked that SWITCH pass when his player has the ball (in defense B is a tackle, in possession the game reads it as a pass)
             else fcFlick(s, dx, dy);                     // SWITCH: the right stick flicks that way
