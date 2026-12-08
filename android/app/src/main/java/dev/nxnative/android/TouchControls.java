@@ -1029,13 +1029,7 @@ final class TouchControls extends View {
         int role = fcRole[ctl];
         if (fcRole[ctl] == FC_LS) { send(MotionEvent.ACTION_DOWN, id, x, y); fcSent[s] = true; return; }
         if (role != FC_A && fcPowerSlot >= 0) fcPowerStop();   // a button pressed while SHOOT is charging / armed: L+R let go FIRST, so they cannot turn this press into a Power Shot or a lobbed / driven pass (the shot is cancelled — the pass is the intent now)
-        if (role == FC_DRIBBLE && !fcAttack) {   // TACKLE: a single B tap, not a hold — the press edge lunges, a hold would only contain. The B tap is the proven fcTapCtl (90 ms, the same as the swipe-left tackle); no real DOWN goes out, so the button never holds B.
-            fcFired[s] = true;
-            fcTapCtl(s, fcB);
-            if (haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            fcInvalidateCtl(ctl);   // redraw pressed now (the host has not seen the DOWN, so poll() would not invalidate it)
-            return;
-        }
+        // TACKLE (defense, FC_DRIBBLE): a real hold now, not a single tap (v15.1 — the single 90 ms B tap did not work for the user, so the button holds B like a normal tackle button: press = B down, lift = B up; hold it to contain and challenge). No early return: it falls through to the normal DOWN below.
         if ((role == FC_A || role == FC_MID) && fcAttack) {   // SHOOT and THROUGH (attack): the button is NOT sent yet — the 250 ms decision window opens (a swipe inside it runs its synthetic sequence with its modifier leading; a lift inside it is a synthetic tap; a hold past it commits the real button, SHOOT starting the power-shot charge). The tick still fires at once, so the press feels instant; only the host's button waits. Defense SLIDE / 2ND DEF (same controls, other set) are NOT deferred — their buttons go out at once, as before.
             fcPend[s] = true; fcPendT0[s] = SystemClock.uptimeMillis();
             postDelayed(fcDecide, FC_DECIDE_MS);
@@ -1132,7 +1126,7 @@ final class TouchControls extends View {
         } else if (role == FC_BIG && fcAttack) {
             fcSkill(s, dx, dy);                         // SPRINT: a skill move in the swipe's direction (R stays held by the finger)
         } else if (role == FC_BIG) {
-            if (left) fcTapCtl(s, fcB);                  // RUN left: a standing tackle — a B tap (FC Mobile: the tackle is the left swipe)
+            if (left || right) fcTapCtl(s, fcB);         // RUN: a standing tackle — a B tap (v15.1: left OR right — the user swipes right and it did nothing, so either horizontal swipe tackles)
         } else if (role == FC_A) {
             if (up) fcTapCtl(s, fcX);                    // SLIDE up: a deliberate lobbed clearance (X) — hoofed far upfield
             else fcFlick(s, dx, dy);                     // SLIDE sideways / down: DIVE — the right stick flicks that way (a dive, for penalties); a tap with no swipe stays central
