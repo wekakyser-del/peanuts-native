@@ -552,7 +552,7 @@ final class TouchControls extends View {
         fcPlace(big, FC_BIG, w, h, u);
         if (fcAttack) {
             fcStyle(a, FC_C_RED, "\u2190 \u2192 \u2191 \u2193");      // SHOOT: fake shot L/R, finesse down, chip up
-            fcStyle(mid, FC_C_BLUE, "\u2191 \u2192 \u2193 \u2190");   // THROUGH: lobbed up, precision right, driven down, lofted left — the tap is a clean ground through (Y only, delayed until the lift so a long press can be a run instead); the long press is the forward run (L held, no pass)
+            fcStyle(mid, FC_C_BLUE, "\u2191 \u2190 \u2192 \u2193");   // THROUGH: lob up, forward run left/right, goalkeeper rush down; tap = ground through
             fcStyle(low, FC_C_GREEN, "\u2191 \u2192 \u2193 \u2190");  // PASS: cross up, driven right, lofted down, pass and go left — UNCHANGED, exactly as it was (the user was explicit: same old settings, all its arrows, working)
             fcStyle(big, FC_C_AMBER, "\u2197");                     // SPRINT+SKILL: any swipe is a skill move
         } else {
@@ -1108,10 +1108,12 @@ final class TouchControls extends View {
             else fcCombo(s, fcL, ctl);                   // pass and go: L+B
         } else if (role == FC_MID && fcAttack) {
             if (up) fcCombo(s, fcL, ctl);                // THROUGH up: lobbed through (L+Y)
-            else if (left || right) fcPlay(new int[][] {
-                {0, 0, MotionEvent.ACTION_DOWN, fcL, 0, 0},
-                {FC_RUN_MIN_MS, 0, MotionEvent.ACTION_UP, fcL, 0, 0},
-            }, 1);                                       // THROUGH left/right: forward run
+            else if (left || right) {
+                if (fcL >= 0) fcPlay(new int[][] {
+                    {0, 0, MotionEvent.ACTION_DOWN, fcL, 0, 0},
+                    {FC_RUN_MIN_MS, 0, MotionEvent.ACTION_UP, fcL, 0, 0},
+                }, 1);                                   // THROUGH left/right: forward run
+            }
             else if (down) fcGkRush(s);                  // THROUGH down: goalkeeper rush
             else fcTapCtl(s, ctl);                       // tap: ground through
         } else if (role == FC_MID) {
