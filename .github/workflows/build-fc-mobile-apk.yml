@@ -1,3 +1,4 @@
+# Trigger: combined v17 + upstream 0.2.0 features (commit 30454d5).
 # Build the FC Mobile buttons APK (EA SPORTS FC 27 only) on GitHub's runners.
 #
 # The repo's own CI (peanuts.yml) does not build an APK — it only runs checks, lint and tests — so this workflow
