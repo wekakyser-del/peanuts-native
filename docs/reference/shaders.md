@@ -2158,3 +2158,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `GameSettings.shaderUpdateCard` shows the answer last read for the pack and asks again on a worker (`dev.peanuts.ui.OffMain`, now public). When the answer changed and the page still shows the game (`MainActivity.gameSettingsAgainFor`), the page is built once more. The same answer builds nothing, so the page does not loop.
 - **Check:** `peanuts/tests/test_shader_update_off_main.py` (no file read left in the card's main-thread part; rebuilt only on a changed answer, for the game still shown). Not run on a device.
 - **Found on:** [Hades](../../dm/games/0100535012974000/README.md) on 0.1.10 (a Discord build log, Xiaomi M2102J20SG, Android 13, the game on an SD card); a launcher mechanism, for every game with an older shader library.
+
+<!-- PEANUTS begin -->
+### Build-time OOM during shader_split.py on large titles (Android)
+
+<!-- PEANUTS: an entry of this fork. -->
+- **Symptom:** Android's low-memory killer terminates the `:pack` process during `shader_split.py` on 8 GB devices when splitting large titles, both on fresh runs and when resuming from `DM_SPLIT_RESUME`.
+- **Cause:** `ScanCache._open()` and `ScanCache.flush()` retained every flushed `.pkl` payload in `ScanCache.have` in memory, `pooled()` submitted all batches at once and buffered every completed batch in `kept`/`out`, and `split_tables()` accumulated every raw job result in `results` before deduplicating into `keys`.
+- **Fix:** `ScanCache` (`dm/gfx/tools/shader_split.py`) keeps only `{job_idx: None}` in `have` and `{job_idx: pkl_path}` in `on_disk`, loading `.pkl` files on demand (and at most once per `.pkl` file via `cached_all()` when resuming on the buffered `pn` path). `pooled()` accepts a `sink` callback for non-`pn` stages (`big` archives, `main`, Unity `defer`, `dumps`, and `PN_REUSE=0` / `Stale` fallback), bounding `len(futures) + len(ready)` and draining in job order straight into `split_tables()`'s incremental `consume()` deduplicator.
+- **Check:** `python3 -m unittest dm/tools/tests/test_split_resume.py peanuts/tests/test_split_reuse.py dm/tools/tests/test_split_spill.py dm/gfx/tests/test_shader_split_progress.py`.
+- **Found on:** large archive and plain-RomFS titles reported in #1439 (synthetic 150 × 8 MiB archive split: main-process peak 1,223 MiB → 174 MiB; Pokémon Sword `PN_REUSE=0` fresh split: 1,887 MiB → 878 MiB, outputs byte-identical).
+<!-- PEANUTS end -->
