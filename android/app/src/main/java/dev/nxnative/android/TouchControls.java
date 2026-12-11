@@ -46,7 +46,7 @@ import java.util.Arrays;
  * scripted gestures press. A swipe on a button is read here, in the overlay, and replayed as synthetic touches at the controls' centres
  * (Native.touch with ids the host has never seen: real Android ids are small). The game enforces what a player can do (skill stars, the
  * shot's power); the overlay only presses the buttons. The buttons are mapped to the user's OWN custom in-game settings (v17, from his
- * screenshots — NOT Classic): attack Y shoots, X is the through pass, A is the high pass / cross, B is the short pass, L is the player run
+ * screenshots — NOT Classic): attack A shoots, X is the through pass, Y is the high pass / cross, B is the short pass, L is the player run
  * (Trigger Run), R sprints, ZR is the skill-shot (finesse) modifier, ZL shields the ball; defense A slides, X tackles, Y rushes the keeper,
  * B is the teammate press (2ND DEF), L switches player, ZR contains, ZL jostles, R sprints. The game itself switches a face button's meaning
  * by possession, so one button does the right thing in both phases — the overlay never tries to detect possession, it cannot. There are no pitch gestures (v18 removed them: the menu latch that gated them could not tell a menu from a match reliably, so they kept firing in menus and spoiling menu touch): a touch where no control sits passes straight to the game's touchscreen, in menus and in a match alike, and the lob / Power Shot / Trigger Run live on the buttons alone. A small R joystick at the centre bottom (the main stick's design, about 40 % of its diameter) sends the right stick, so a flick dives the goalkeeper in penalties — diagonal flicks dive to the top corners.
@@ -66,12 +66,12 @@ final class TouchControls extends View {
     private static final int FC_POWER_MS = 800;   // the SHOOT hold that arms the power shot (the charge ring fills over this long)
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (chip, driven pass, lob) holds
     private static final int FC_RUN_MIN_MS = 300;   // the run's L hold is at least this long, even on a quick lift — the v12 RUN auto-released after 250 ms and the game never registered it (v17: the run is a LONG PRESS on THROUGH down, L held for the full finger-down duration, at least 300 ms — the user corrected that Trigger Run is a long press, not a tap)
-    private static final int FC_FINESSE_LEAD_MS = 120;   // the finesse modifier ZR leads Y by this long, so the game registers it before the shot (was 60: too short — the game still sampled Y first when the real finger had already held it; v14 defers the SHOOT press entirely, so ZR genuinely leads now)
+    private static final int FC_FINESSE_LEAD_MS = 120;   // the finesse modifier ZR leads A by this long, so the game registers it before the shot (was 60: too short — the game still sampled A first when the real finger had already held it; v14 defers the SHOOT press entirely, so ZR genuinely leads now)
     private static final int FC_FINESSE_HOLD_MS = 280;   // the finesse shot holds this long, so it has the power to lift and curl (the generic 120 ms hold is a weak low shot that stays on the ground)
-    private static final int FC_DECIDE_MS = 250;   // the SHOOT / THROUGH decision window, shared (v15, was FC_SHOOT_DECIDE_MS = 80 for SHOOT only): on touch-down the button is NOT sent yet — 250 ms to tell a tap from a swipe from a hold, so the swipe's synthetic sequence (finesse: ZR leads Y; lob: L leads X; run: L alone) is never preceded by a real button the game already read (80 ms was too short: a deliberate swipe must travel 40 dp first, which typically takes longer than 80 ms, so the decision usually committed the real button before the swipe fired — every finesse came out a ground shot and every lob came out high). A tap's lift still fires its synthetic tap at once, so taps gain no latency; a hold past the window commits the real button.
-    private static final int FC_EARLY_COMMIT_MS = 70;   // a still hold commits early, at 70 ms instead of the full 250 ms — the shot fires sooner and the game sees a longer hold, so a long press is a strong shot (the user reported shots weak even on a long press: the 250 ms window ate the hold). fcDecide is first posted at this delay and re-checks stillness while a press is pending, so this early path actually runs. Only a still finger commits early: a swipe moves the finger, so a swipe in progress (and the finesse, a swipe from touch-down) still gets the full 250 ms window — the early commit never fires for a moving finger.
-    private static final int FC_STILL_MS = 30;   // how long the finger must have been still (no MOVE in this long) to count as a hold for the early commit — a swipe in progress reports MOVEs every ~8-16 ms, so now - lastMove stays under 30 ms and it never looks still; a hold settles after the thumb roll, and once it has been still for 30 ms at or after FC_EARLY_COMMIT_MS it commits (70 ms if already still; a later-settling hold commits 30 ms after its last MOVE).
-    private static final int FC_POWER_RELEASE_MS = 80;   // after an armed power shot fires (Y released), L+R let go this much later, once the game has sampled the Power Shot
+    private static final int FC_DECIDE_MS = 250;   // the SHOOT / THROUGH decision window, shared (v15, was FC_SHOOT_DECIDE_MS = 80 for SHOOT only): on touch-down the button is NOT sent yet — 250 ms to tell a tap from a swipe from a hold, so the swipe's synthetic sequence (finesse: ZR leads A; lob: L leads X; run: L alone) is never preceded by a real button the game already read (80 ms was too short: a deliberate swipe must travel 40 dp first, which typically takes longer than 80 ms, so the decision usually committed the real button before the swipe fired — every finesse came out a ground shot and every lob came out high). A tap's lift still fires its synthetic tap at once, so taps gain no latency; a hold past the window commits the real button.
+    private static final int FC_EARLY_COMMIT_MS = 70;   // a small-displacement hold commits early, at 70 ms instead of the full 250 ms — the shot fires sooner and the game sees a longer hold, so a long press is a strong shot (the user reported shots weak even on a long press: the 250 ms window ate the hold). fcDecide is first posted at this delay and re-checks displacement while a press is pending, so this early path actually runs. Thumb drift may produce MOVE events during a normal hold, but it does not delay the commit while displacement stays small; a swipe displaces far beyond FC_EARLY_COMMIT_MAX_DP, so a swipe in progress (and the finesse, a swipe from touch-down) still gets the full 250 ms window.
+    private static final int FC_EARLY_COMMIT_MAX_DP = 15;   // the largest displacement from touch-down that still counts as a hold for the early commit — thumb drift during a normal press stays within this, while a deliberate swipe travels far beyond it toward FC_SWIPE_MIN_DP (40 dp), so displacement separates a hold from a swipe more reliably than MOVE timing did
+    private static final int FC_POWER_RELEASE_MS = 80;   // after an armed power shot fires (A released), L+R let go this much later, once the game has sampled the Power Shot
     private static final int FC_FLICK_MS = 90;       // a scripted stick flick's travel time
     private static final int FC_SKILL_HOLD_MS = 250;   // v17: how long the right stick stays held for the Lane Change (a HOLD, not a flick — the game reads L + RS held sideways)
     private static final int FC_GK_MAX_MS = 2000;    // the goalkeeper rush holds Y at most this long (the finger's lift ends it sooner)
@@ -147,7 +147,7 @@ final class TouchControls extends View {
     private final int[] fcColor = new int[MAX];   // an FC action button's fill color (0 = the standard black fill); set in layoutFc()
     private final String[] fcArrow = new String[MAX];   // the swipe arrows drawn inside an FC button ("" = none); set in layoutFc(), flips with the set
     private int fcLs = -1, fcR = -1, fcL = -1, fcX = -1, fcY = -1, fcB = -1, fcZr = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers (fcZr is the ZR helper, v17: the finesse modifier in the user's custom settings)
-    private int fcShoot = -1;   // the SHOOT / SLIDE control (role FC_A): the FINESSE and POWER sequences press Y on it with a synthetic pointer, so they need its index
+    private int fcShoot = -1;   // the SHOOT / SLIDE control (role FC_A): the FINESSE and POWER sequences press A on it with a synthetic pointer, so they need its index
     private int fcRStick = -1;   // the visible small R joystick (role FC_RS, v18): a real right-stick control the finger drives, distinct from the hidden fcRs helper the scripted skills / dive press
     private int fcRsSynPtr = -1;   // the synthetic pointer currently holding the hidden fcRs helper, -1 none: grabbing the visible R stick releases it, so a scripted flick / skill never fights the held R stick
     private float fcTx, fcTy, fcTr, fcToggleSize = 1f;   // the attack / defense toggle
@@ -162,9 +162,9 @@ final class TouchControls extends View {
     private float fcStickSaveX, fcStickSaveY, fcStickSaveX0, fcStickSaveY0;   // where that finger is / went down
     private int fcRStickSaveId = -1;   // the same, for a finger holding the small R joystick across a flip (v18)
     private float fcRStickSaveX, fcRStickSaveY, fcRStickSaveX0, fcRStickSaveY0;
-    // The forward run on THROUGH (attack) is the DOWN swipe (v14, FC Mobile): a LONG PRESS, L held for the full finger-down duration, at least 300 ms (v17: the user corrected that Trigger Run is a long press on THROUGH down — the v16 swipe played a fixed 300 ms L hold and let go while the finger was still down, so the run stopped early; now the lift ends it, like the keeper rush). The v13 long-press run (fcRunSlot / fcRunLong, Y delayed until the lift) is gone — no run machinery of it survives anywhere in this file (only FC_RUN_MIN_MS, the hold length the down swipe still uses), so there is nothing left to remove.
-    // The SHOOT and THROUGH presses are deferred (v15): on touch-down the button is NOT sent — the game must never see the button before the swipe's modifier, or every finesse becomes a ground shot and every lob comes out high/charged. The finger gets a 250 ms decision window (FC_DECIDE_MS, one shared constant): a swipe inside it runs its synthetic sequence (finesse: ZR leads Y by 120 ms; lob: L leads X; run: L alone, no X at all), a lift inside it is a synthetic tap, and a hold past it commits the real button (SHOOT: and starts the power-shot charge, its ring still timed from the touch-down). A still hold commits early: fcDecide is first posted at FC_EARLY_COMMIT_MS (70 ms) and re-checks stillness while the press is pending, so once the finger has been still for FC_STILL_MS (30 ms) at or after 70 ms the button commits — the shot fires sooner and holds longer. A moving swipe never looks still, so it still gets the full window. THROUGH left / right is no action and leaves the window open. Defense SLIDE / 2ND DEF (same controls, other set) are NOT deferred — their buttons go out at once, as before.
-    // Pending is per tracked-pointer slot, not one shared slot: SHOOT and THROUGH are different controls, so two fingers could both be deciding at once — one shared slot would lose the first press (its button never sent, its tap silently dropped on the lift). The decide runnable scans every slot and wakes again for the soonest stillness re-check or window end, so each press commits on its own time.
+    // The forward run on THROUGH (attack) is the DOWN swipe (v14, FC Mobile): a LONG PRESS, L held for the full finger-down duration, at least 300 ms (v17: the user corrected that Trigger Run is a long press on THROUGH down — the v16 swipe played a fixed 300 ms L hold and let go while the finger was still down, so the run stopped early; now the lift ends it, like the keeper rush). The v13 long-press run (fcRunSlot / fcRunLong, the shot button delayed until the lift) is gone — no run machinery of it survives anywhere in this file (only FC_RUN_MIN_MS, the hold length the down swipe still uses), so there is nothing left to remove.
+    // The SHOOT and THROUGH presses are deferred (v15): on touch-down the button is NOT sent — the game must never see the button before the swipe's modifier, or every finesse becomes a ground shot and every lob comes out high/charged. The finger gets a 250 ms decision window (FC_DECIDE_MS, one shared constant): a swipe inside it runs its synthetic sequence (finesse: ZR leads A by 120 ms; lob: L leads X; run: L alone, no X at all), a lift inside it is a synthetic tap, and a hold past it commits the real button (SHOOT: and starts the power-shot charge, its ring still timed from the touch-down). A hold with only small displacement commits early: fcDecide is first posted at FC_EARLY_COMMIT_MS (70 ms) and re-checks displacement while the press is pending, so at or after 70 ms a finger within FC_EARLY_COMMIT_MAX_DP of touch-down commits even if thumb drift produced MOVE events — the shot fires sooner and holds longer. A swipe displaces far beyond that, so it still gets the full window. THROUGH left / right is no action and leaves the window open. Defense SLIDE / 2ND DEF (same controls, other set) are NOT deferred — their buttons go out at once, as before.
+    // Pending is per tracked-pointer slot, not one shared slot: SHOOT and THROUGH are different controls, so two fingers could both be deciding at once — one shared slot would lose the first press (its button never sent, its tap silently dropped on the lift). The decide runnable scans every slot and wakes again for the soonest displacement re-check or window end, so each press commits on its own time.
     private final boolean[] fcPend = new boolean[10];   // the slot is inside its decision window: its button is NOT sent yet (false = not pending)
     private final long[] fcPendT0 = new long[10];   // when that finger went down (uptimeMillis) — the power-shot ring is timed from here, so the 800 ms arm is as before
     private final Runnable fcDecide = new Runnable() {
@@ -173,13 +173,13 @@ final class TouchControls extends View {
             for (int s = 0; s < fcPend.length; s++) {
                 if (!fcPend[s]) continue;
                 long el = now - fcPendT0[s];
-                // A still hold commits early, at FC_EARLY_COMMIT_MS once it has been still for FC_STILL_MS — a still finger is a hold, so the shot fires sooner and the game sees a longer hold (a long press is a strong shot). A swipe moves the finger (MOVEs every ~8-16 ms), so now - lastMove stays under FC_STILL_MS, a swipe in progress never looks still, and it still gets the full 250 ms window — the finesse, a swipe from touch-down, never commits early and its path is untouched. The early commit is a prediction: a swipe that starts only after the finger has been still for 30 ms at or after 70 ms is already committed, and its sequence releases the real button first (fcRelease) before running — the same as a late swipe after the full window.
-                boolean still = fcMoveT[s] == 0 || now - fcMoveT[s] >= FC_STILL_MS;
-                long target = still ? FC_EARLY_COMMIT_MS : FC_DECIDE_MS;
-                if (el < target) {   // still deciding: wake at the stillness deadline or the window's end, whichever is sooner, and never more than 30 ms out — a hold whose thumb roll settles late commits promptly once still instead of waiting to 250 ms, while a moving swipe keeps the full window
-                    long slotWait = target - el;
-                    if (!still) slotWait = Math.min(slotWait, FC_STILL_MS - (now - fcMoveT[s]));
-                    wait = Math.min(wait, Math.min(slotWait, 30));
+                // A small-displacement hold commits early at FC_EARLY_COMMIT_MS — it is a hold, so the shot fires sooner and the game sees a longer hold (a long press is a strong shot). Displacement, not MOVE timing, is the test: thumb drift can keep MOVE events coming throughout a normal hold, but stays within FC_EARLY_COMMIT_MAX_DP of touch-down, while a swipe travels far beyond it and still gets the full 250 ms window — the finesse, a swipe from touch-down, never commits early and its path is untouched. The early commit is a prediction: a swipe that starts only after a small-displacement hold has committed is already sent, and its sequence releases the real button first (fcRelease) before running — the same as a late swipe after the full window.
+                float dx = fcLX[s] - fcX0[s], dy = fcLY[s] - fcY0[s];
+                float max = FC_EARLY_COMMIT_MAX_DP * getResources().getDisplayMetrics().density;
+                boolean hold = dx * dx + dy * dy <= max * max;
+                long target = hold ? FC_EARLY_COMMIT_MS : FC_DECIDE_MS;
+                if (el < target) {   // still deciding: wake at the early-commit time or the window's end, whichever is sooner, and never more than 30 ms out — polling lets a hold commit promptly once it is past 70 ms with small displacement, while a swipe keeps the full window
+                    wait = Math.min(wait, Math.min(target - el, 30));
                     continue;
                 }
                 fcPend[s] = false;
@@ -191,10 +191,10 @@ final class TouchControls extends View {
                 if (fcRole[ctl] == FC_A && fcAttack) { fcPowerStart(s); fcPowerT0 = fcPendT0[s]; }   // SHOOT only: the hold starts the power-shot charge, its ring timed from the touch-down, so it still arms at 800 ms from the press
                 poll();
             }
-            if (wait != Long.MAX_VALUE) postDelayed(fcDecide, wait);   // a press is still deciding: wake for its next stillness re-check or window end (a later post from a new press is a harmless duplicate scan — it finds nothing pending and stops)
+            if (wait != Long.MAX_VALUE) postDelayed(fcDecide, wait);   // a press is still deciding: wake for its next displacement re-check or window end (a later post from a new press is a harmless duplicate scan — it finds nothing pending and stops)
         }
     };
-    // The power shot on SHOOT (a long press, 800 ms): the press commits early for a still hold (70 ms if already still, or 30 ms after a later-settling hold's last MOVE) or at the full decision window for a moving finger, Y starts charging, and a ring fills; at 800 ms it arms (L and R held too, L+R+Y) and the button glows; the lift fires it. No cancel after arming: the ring is the warning.
+    // The power shot on SHOOT (a long press, 800 ms): the press commits early for a small-displacement hold (70 ms, even with thumb-drift MOVE events) or at the full decision window for a swipe, A starts charging, and a ring fills; at 800 ms it arms (L and R held too, L+R+A) and the button glows; the lift fires it. No cancel after arming: the ring is the warning.
     private int fcPowerSlot = -1;   // the tracked-pointer slot holding SHOOT for a power shot, -1 none
     private long fcPowerT0;   // when that finger went down (uptimeMillis)
     private boolean fcPowerArmed;   // the ring filled: L and R are held, the lift fires the power shot
@@ -238,7 +238,6 @@ final class TouchControls extends View {
     private final int[] fcPid = new int[10];
     private final int[] fcCtl = new int[10];
     private final float[] fcX0 = new float[10], fcY0 = new float[10], fcLX = new float[10], fcLY = new float[10];
-    private final long[] fcMoveT = new long[10];   // v17: when this slot's finger last moved (uptimeMillis, 0 = never) — the early commit only fires for a finger still for FC_STILL_MS
     private final boolean[] fcSent = new boolean[10], fcFired = new boolean[10], fcReleased = new boolean[10];
     // The forward run on THROUGH down (v17): a LONG PRESS, L held for the full finger-down duration, at least 300 ms — the user corrected that Trigger Run is a long press on THROUGH down, not a tap and not a fixed 300 ms burst (the v16 swipe played a fixed 300 ms L hold, then let go while the finger was still down). Same shape as the keeper rush (synthetic L, owner slot, 300 ms minimum, 10 s cap, one RUN at a time): the lift ends it, the cap ends it, a reset ends it.
     private int fcRunSyn = -1;   // the synthetic pointer holding L for the THROUGH-down RUN, -1 none (one RUN at a time, like the keeper rush)
@@ -540,13 +539,13 @@ final class TouchControls extends View {
     /** The FC Mobile overlay for FC 27 (v13, rebuilt from scratch): the left stick and a right cluster of FIVE big buttons per set (attack or
      *  defense, the same five places), a pause (+) button at the top centre and a tactics D-pad below the left stick, plus the hidden helpers
      *  the scripted gestures press (R, L, X, Y, a second B, ZR, the right stick) far off the view. The quick L / R buttons sit at the top centre
-     *  left of the show / hide button, but only while the trigger has shown them (fcLrShown). The five places: top-right SHOOT / SLIDE (Y / A),
+     *  left of the show / hide button, but only while the trigger has shown them (fcLrShown). The five places: top-right SHOOT / SLIDE (A / A),
      *  middle THROUGH / 2ND DEF (X / B), low PASS / SWITCH (B / L), big bottom-right SPRINT / RUN (R, hold to sprint), middle-right
-     *  DRIBBLE / TACKLE (R hold / X hold). Every extra command is a gesture on one of the five — finesse on a SHOOT swipe down (SHOOT's Y is deferred 250 ms, so ZR leads — the finesse fix), the forward run
+     *  DRIBBLE / TACKLE (R hold / X hold). Every extra command is a gesture on one of the five — finesse on a SHOOT swipe down (SHOOT's A is deferred 250 ms, so ZR leads — the finesse fix), the forward run
      *  on a THROUGH swipe down, the clearance on a SLIDE swipe up and the dive on a SLIDE swipe sideways (defense only, for penalties), the pass
      *  on a SWITCH swipe up, the standing tackle on a RUN swipe left or right (X); PASS and THROUGH keep every swipe they had. The middle-right button flips
      *  label and mask with the set (DRIBBLE / R in attack, TACKLE / X in defense), and the game itself switches a face button's meaning by
-     *  possession (Y shoots with the ball and slides without it, B passes with it and tackles without it), so SLIDE also clears when the player
+     *  possession (A shoots with the ball and slides without it, B passes with it and tackles without it), so SLIDE also shoots when the player
      *  has the ball and TACKLE also passes — the overlay never detects possession, it cannot. Positions follow the FC Mobile screenshots: the
      *  top-right button on the stick's row, the middle one left and below it, the low one and the big sprint button along the bottom. The
      *  button sizes are FC Mobile exact (v14, fractions of screen height, from the user's FC Mobile video): SHOOT and SPRINT the same size
@@ -567,8 +566,8 @@ final class TouchControls extends View {
         float px = mx - 0.4f * rMed, py = h - m - rPass;         // the low button, on the sprint button's row (its bottom aligns with SPRINT's)
         int a, mid, low, big;
         if (fcAttack) {
-            a = add(BUTTON, Y, 0, SHAPE_ROUND, ax, ay, rShoot, "SHOOT");   // v17: Y shoots in the user's custom settings (A is the high pass / cross)
-            mid = add(BUTTON, X, 0, SHAPE_ROUND, mx, my, rMed, "THROUGH");   // v17: X is the through pass (Y is the shot)
+            a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rShoot, "SHOOT");   // A shoots in the user's swapped custom settings (Y is the high pass / cross); defense SLIDE below also sends A, and the label flips with the set
+            mid = add(BUTTON, X, 0, SHAPE_ROUND, mx, my, rMed, "THROUGH");   // v17: X is the through pass (A is the shot)
             low = add(BUTTON, B, 0, SHAPE_ROUND, px, py, rPass, "PASS");
             big = add(BUTTON, R, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& SKILL");
         } else {
@@ -577,7 +576,7 @@ final class TouchControls extends View {
             low = add(BUTTON, L, 0, SHAPE_ROUND, px, py, rPass, "SWITCH");
             big = add(BUTTON, R, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");   // R only (a fast sprint) while held — X is NOT in the mask, and no X tap fires on the press any more (even one lunge broke the sprint stride, so the defender only tracked the carrier). Tackle with a swipe left or right (a single X tap) or with the TACKLE button (X).
         }
-        fcShoot = a;   // the SHOOT / SLIDE control (role FC_A): the SHOOT swipe-down finesse presses Y on it with a synthetic pointer, so it needs its index
+        fcShoot = a;   // the SHOOT / SLIDE control (role FC_A): the SHOOT swipe-down finesse presses A on it with a synthetic pointer, so it needs its index
         fcPlace(a, FC_A, w, h, u);
         fcPlace(mid, FC_MID, w, h, u);
         fcPlace(low, FC_LOW, w, h, u);
@@ -588,12 +587,12 @@ final class TouchControls extends View {
             fcStyle(low, FC_C_BLUE, "\u2191 \u2192 \u2193 \u2190");   // PASS: cross up, driven right, lofted down, pass and go left — UNCHANGED, exactly as it was (the user was explicit: same old settings, all its arrows, working)
             fcStyle(big, FC_C_GREEN, "\u2191 \u2192 \u2193 \u2190");  // SPRINT & SKILL: any swipe is a skill move — chevrons all four
         } else {
-            fcStyle(a, FC_C_RED, "\u2191 \u2190 \u2192");            // SLIDE: deliberate clearance up (X), dive left / right (the right stick flicks that way, for penalties) — the swipe-down standing tackle is GONE (TACKLE is its own button now); the tap stays a slide tackle (A), and when the player has the ball the game reads A as a kick upfield, so the same button clears — chevrons up, left, right
+            fcStyle(a, FC_C_RED, "\u2191 \u2190 \u2192");            // SLIDE: deliberate clearance up (X), dive left / right (the right stick flicks that way, for penalties) — the swipe-down standing tackle is GONE (TACKLE is its own button now); the tap stays a slide tackle (A), and when the player has the ball the game reads A as the shot in the swapped attack mapping, so the deliberate clearance is the swipe up (X), not the tap — chevrons up, left, right
             fcStyle(mid, FC_C_AMBER, "\u2191 \u2193");              // 2ND DEF: up = lobbed through (L+X), down = goalkeeper rush — chevrons up, down
             fcStyle(low, FC_C_BLUE, "\u2191");                      // SWITCH: pass up (B), for when the player has the ball — chevron up only (the flick has none)
             fcStyle(big, FC_C_GREEN, "\u2190");                     // RUN: standing tackle left or right (v15.1: either horizontal swipe tackles)
         }
-        // The middle-right button, in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, and the stick and the tactics D-pad are far to the left. It flips with the set: attack DRIBBLE (hold R only, standalone, for controlled-sprint dribbling with the left stick — it does NOT shoot and it does NOT finesse, the finesse shot is SHOOT swiped down, ZR+Y); defense TACKLE (an X hold, a standing tackle — the game switches the button by possession, so with the ball it is a through pass). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants. Draggable in the editor (role FC_DRIBBLE), a plain tap / hold with no swipe.
+        // The middle-right button, in both sets, on the right side near the cluster — two spacings left of SHOOT on the stick's row (ax - 5.2 radii), a main-button size (rMed, like SHOOT / THROUGH) with a clear gap: the nearest neighbour is THROUGH, 2.82 radii away (0.82 radii of clear space), SHOOT is 5.2 radii away, and the stick and the tactics D-pad are far to the left. It flips with the set: attack DRIBBLE (hold R only, standalone, for controlled-sprint dribbling with the left stick — it does NOT shoot and it does NOT finesse, the finesse shot is SHOOT swiped down, ZR+A); defense TACKLE (an X hold, a standing tackle — the game switches the button by possession, so with the ball it is a through pass). It was not squeezed against the cluster: the spots tight to it (directly left of SHOOT, above SHOOT, below SHOOT, between PASS and SPRINT) all overlap a neighbour on a short screen, so it sits in the open middle-right instead — and the editor lets the user drag it closer if he wants. Draggable in the editor (role FC_DRIBBLE), a plain tap / hold with no swipe.
         int drib = add(BUTTON, fcAttack ? R : X, 0, SHAPE_ROUND, ax - 5.2f * rMed, ay, rMed, fcAttack ? "DRIBBLE" : "TACKLE");   // v17: TACKLE is X in the user's custom settings (B is the teammate press)
         fcPlace(drib, FC_DRIBBLE, w, h, u);
         if (fcAttack) fcStyle(drib, FC_C_PINK, "");   // DRIBBLE: hold R, no swipe, no arrows
@@ -602,7 +601,7 @@ final class TouchControls extends View {
         float pr = 20 * d * fcScale;
         int plus = add(BUTTON, PLUS, 0, SHAPE_ROUND, w / 2f, m + pr + 32 * u, pr, "+");
         fcPlace(plus, FC_PLUS, w, h, u);
-        // The X button, top centre right of the show / hide button (mirroring the L·R trigger on its left): a small utility button for menu navigation — X is the menu confirm / action button, and the FC cluster has no X, so menus were unreachable. It is NOT part of the ATK / DEF sets: the same button, same place, in both sets, and it never changes on a flip. A plain press sends X (the button's own mask); in gameplay X is the lobbed pass / cross input, in menus it is the menu X action — the button layer cannot tell which, and does not try to. Draggable in the editor (role FC_X), like the other FC buttons.
+        // The X button, top centre right of the show / hide button (mirroring the L·R trigger on its left): a small utility button for menu navigation — X is the menu confirm / action button, and the FC cluster has no X, so menus were unreachable. It is NOT part of the ATK / DEF sets: the same button, same place, in both sets, and it never changes on a flip. A plain press sends X (the button's own mask); in gameplay X is the through-pass input, in menus it is the menu X action — the button layer cannot tell which, and does not try to. Draggable in the editor (role FC_X), like the other FC buttons.
         int xBtn = add(BUTTON, X, 0, SHAPE_ROUND, w / 2f + 110 * u, m + 10 * u, 14 * u, "X");
         fcPlace(xBtn, FC_X, w, h, u);
         fcStyle(xBtn, 0xFFFFFFFF, "");   // X: white ring (no set colour), no swipe, no arrows
@@ -1060,7 +1059,7 @@ final class TouchControls extends View {
         return true;
     }
 
-    /** A finger down in FC mode: every button's press goes straight to the host at once (no double-tap window any more) — except TACKLE, which is a real hold now, not a single tap, and SHOOT and THROUGH (attack), whose buttons enter the decision window (a still hold commits early — 70 ms if already still, or 30 ms after a later-settling hold's last MOVE; a moving swipe keeps up to 250 ms so the game never sees the button before the swipe's modifier — Y before ZR made every finesse a ground shot, X before L made every lob high/charged) */
+    /** A finger down in FC mode: every button's press goes straight to the host at once (no double-tap window any more) — except TACKLE, which is a real hold now, not a single tap, and SHOOT and THROUGH (attack), whose buttons enter the decision window (a small-displacement hold commits early at 70 ms even if thumb drift produced MOVE events; a swipe keeps up to 250 ms so the game never sees the button before the swipe's modifier — A before ZR made every finesse a ground shot, X before L made every lob high/charged) */
     private void fcDown(int id, float x, float y) {
         int ctl = fcHit(x, y);
         if (ctl < 0) { send(MotionEvent.ACTION_DOWN, id, x, y); return; }   // the pitch (v18: no pitch gestures): straight to the game, untracked — fcMove / fcUp pass its moves and lift straight on too (no slot claims it), in menus and in a match alike, so menu touch is never intercepted
@@ -1068,7 +1067,7 @@ final class TouchControls extends View {
         int s = fcSlot();
         if (s < 0) { send(MotionEvent.ACTION_DOWN, id, x, y); return; }   // no free slot: pass it on, untracked
         fcPid[s] = id; fcCtl[s] = ctl; fcX0[s] = x; fcY0[s] = y; fcLX[s] = x; fcLY[s] = y;
-        fcSent[s] = false; fcFired[s] = false; fcReleased[s] = false; fcMoveT[s] = 0;   // a fresh finger has never moved (the early commit only fires for a finger still for FC_STILL_MS)
+        fcSent[s] = false; fcFired[s] = false; fcReleased[s] = false;
         int role = fcRole[ctl];
         if (role == FC_LS || role == FC_RS) {   // either stick: the press goes straight to the host (analog from here on); grabbing R first lets go of any scripted right-stick hold, so the held R stick wins and the two never fight
             if (role == FC_RS) fcRsSynRelease();
@@ -1076,7 +1075,7 @@ final class TouchControls extends View {
         }
         if (role != FC_A && fcPowerSlot >= 0) fcPowerStop();   // a button pressed while SHOOT is charging / armed: L+R let go FIRST, so they cannot turn this press into a Power Shot or a lobbed / driven pass (the shot is cancelled — the pass is the intent now)
         // TACKLE (defense, FC_DRIBBLE): a real hold now, not a single tap (v15.1 — the single 90 ms tap did not work for the user, so the button holds X like a normal tackle button: press = X down, lift = X up; hold it to contain and challenge). No early return: it falls through to the normal DOWN below.
-        if ((role == FC_A || role == FC_MID) && fcAttack) {   // SHOOT and THROUGH (attack): the button is NOT sent yet — the decision window opens (a swipe inside it runs its synthetic sequence with its modifier leading; a lift inside it is a synthetic tap; a still hold commits early, a moving finger keeps up to the full window, SHOOT starting the power-shot charge on commit). The tick still fires at once, so the press feels instant; only the host's button waits. Defense SLIDE / 2ND DEF (same controls, other set) are NOT deferred — their buttons go out at once, as before.
+        if ((role == FC_A || role == FC_MID) && fcAttack) {   // SHOOT and THROUGH (attack): the button is NOT sent yet — the decision window opens (a swipe inside it runs its synthetic sequence with its modifier leading; a lift inside it is a synthetic tap; a small-displacement hold commits early, a swipe keeps up to the full window, SHOOT starting the power-shot charge on commit). The tick still fires at once, so the press feels instant; only the host's button waits. Defense SLIDE / 2ND DEF (same controls, other set) are NOT deferred — their buttons go out at once, as before.
             fcPend[s] = true; fcPendT0[s] = SystemClock.uptimeMillis();
             postDelayed(fcDecide, FC_EARLY_COMMIT_MS);   // first check at the early-commit time, NOT the full window — posting at FC_DECIDE_MS made every hold wait 250 ms and the early commit never fired
             if (haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -1092,7 +1091,6 @@ final class TouchControls extends View {
         int s = fcFind(id);
         if (s < 0) { send(MotionEvent.ACTION_MOVE, id, x, y); return; }   // a touchscreen finger
         fcLX[s] = x; fcLY[s] = y;
-        fcMoveT[s] = SystemClock.uptimeMillis();   // v17: the finger moved now — the early commit only fires for a finger still for FC_STILL_MS, so a swipe in progress (MOVEs every ~8-16 ms) never commits early; without this the field stayed 0 and every press looked still
         int ctl = fcCtl[s];
         if (fcRole[ctl] == FC_LS || fcRole[ctl] == FC_RS) { send(MotionEvent.ACTION_MOVE, id, x, y); return; }   // either stick: analog moves straight to the host, never read as a swipe
         if (fcSent[s] && !fcReleased[s]) send(MotionEvent.ACTION_MOVE, id, x, y);   // a hold's moves go on; a taken-over pointer's do not
@@ -1110,8 +1108,8 @@ final class TouchControls extends View {
         if (s == fcRunOwner) fcRunEnd();   // a Trigger Run is holding L: let go (at least 300 ms from its start)
         if (s == fcTackleSlot) fcTackleStop();   // the defense sprint ends with the touch
         if (s == fcPowerSlot) {
-            if (fcPowerArmed) fcPowerFirePending();   // armed: Y goes up FIRST (the shot fires as a Power Shot while L+R are still held), L+R let go shortly after
-            else fcPowerStop();   // not armed: L+R let go now, before Y — the lift is a normal shot
+            if (fcPowerArmed) fcPowerFirePending();   // armed: A goes up FIRST (the shot fires as a Power Shot while L+R are still held), L+R let go shortly after
+            else fcPowerStop();   // not armed: L+R let go now, before A — the lift is a normal shot
         }
         int ctl = fcCtl[s];
         if (fcPend[s]) {   // the lift inside the decision window: a tap — the real button never went out, so the tap is synthetic (DOWN + a quick UP on the button), and the window closes. The shared decide runnable is NOT cancelled: it scans, finds this slot no longer pending, and stops on its own — cancelling it would also cancel another finger's still-open window.
@@ -1178,16 +1176,16 @@ final class TouchControls extends View {
         boolean up = vertical && dy < 0, down = vertical && dy > 0;
         boolean right = !vertical && dx > 0, left = !vertical && dx < 0;
         if (role == FC_MID && fcAttack && (left || right)) return;   // THROUGH left / right: no action — the run moved to the down swipe. The window stays open on purpose (the pending flag is NOT cleared, the touch is NOT marked fired): a lift is still a synthetic ground-through tap, a hold past the window still commits the real X, and a later move can still resolve up or down. Returning before fcFired is set is what keeps all three true.
-        if (fcPend[s]) fcPend[s] = false;   // an action swipe inside the decision window: the deferred button is never sent — the swipe's own synthetic sequence sends it (finesse: ZR leads Y by 120 ms; lob: L leads X; run: L alone)
+        if (fcPend[s]) fcPend[s] = false;   // an action swipe inside the decision window: the deferred button is never sent — the swipe's own synthetic sequence sends it (finesse: ZR leads A by 120 ms; lob: L leads X; run: L alone)
         if (s == fcPowerSlot) fcPowerStop();   // a swipe takes the touch over (fake shot / finesse / chip): the power shot is off, so its modifiers must not stay held
         if (s == fcTackleSlot) fcTackleStop();   // a swipe takes the touch over: the defense sprint stops (the swipe-left tackle is a single X tap)
         fcFired[s] = true;
         if (role == FC_A && fcAttack) {
-            if (left || right) fcFakeShot(s, ctl, dx, dy);   // a fake shot in that direction: Y then B quickly, the stick toward the swipe
-            else if (down) fcFinesse(s, ctl);            // finesse: ZR leads Y by 120 ms, the shot holds 280 ms so it lifts and curls
-            else fcCombo(s, fcL, ctl);                   // chip: L+Y
+            if (left || right) fcFakeShot(s, ctl, dx, dy);   // a fake shot in that direction: A then B quickly, the stick toward the swipe
+            else if (down) fcFinesse(s, ctl);            // finesse: ZR leads A by 120 ms, the shot holds 280 ms so it lifts and curls
+            else fcCombo(s, fcL, ctl);                   // chip: L+A
         } else if (role == FC_LOW && fcAttack) {
-            if (up) fcTapCtl(s, fcX);                    // cross: X
+            if (up) fcTapCtl(s, fcY);                    // cross: Y (the high pass / cross in the swapped attack mapping; this was a plain X tap before the swap)
             else if (right) fcCombo(s, fcR, ctl);        // driven ground pass: R+B
             else if (down) fcDoublePress(s, ctl);        // lofted ground pass: B twice, scripted (not a user double-tap) — VERIFY by testing
             else fcCombo(s, fcL, ctl);                   // pass and go: L+B
@@ -1212,9 +1210,9 @@ final class TouchControls extends View {
         // SLIDE (defense): a tap completes on the finger's lift (slide tackle); a swipe up clears (X), a swipe sideways dives (the right stick flicks that way, for penalties)
     }
 
-    /** A fake shot: Y then B quickly, the left stick toward the swipe (only when the stick is free: a thumb already on it keeps its own direction). The Y is synthetic now (the SHOOT press is deferred, so no real Y was ever sent): Y down, Y up after the standard tap hold, then B down and up — the same order as before, when the real finger's Y was the first half. Y and B run on their own synthetic pointers, so neither reuses the other's id. */
+    /** A fake shot: A then B quickly, the left stick toward the swipe (only when the stick is free: a thumb already on it keeps its own direction). The A is synthetic now (the SHOOT press is deferred, so no real A was ever sent): A down, A up after the standard tap hold, then B down and up — the same order as before, when the real finger's A was the first half. A and B run on their own synthetic pointers, so neither reuses the other's id. */
     private void fcFakeShot(int s, int ctl, float dx, float dy) {
-        fcRelease(s);   // the real Y lets go if it was already sent (a late swipe, after the decision committed); inside the window nothing was sent, so this is a no-op
+        fcRelease(s);   // the real A lets go if it was already sent (a late swipe, after the decision committed); inside the window nothing was sent, so this is a no-op
         if (fcLs >= 0 && !fcLsHeld()) {
             float m = (float) Math.hypot(dx, dy);
             int ox = Math.round(dx / m * r[fcLs] * 0.8f), oy = Math.round(dy / m * r[fcLs] * 0.8f);
@@ -1236,21 +1234,21 @@ final class TouchControls extends View {
         }
     }
 
-    /** Power Shot on SHOOT: the press was committed at the decision (early for a still hold, at the full window for a moving finger — Y is held, the normal shot is charging). L+R are held ONLY from 800 ms, when the ring fills
-     *  and the shot arms — NOT from the press: holding them from the press made the game see L+R+Y at once, so every tap became a Power Shot and
+    /** Power Shot on SHOOT: the press was committed at the decision (early for a small-displacement hold, at the full window for a swipe — A is held, the normal shot is charging). L+R are held ONLY from 800 ms, when the ring fills
+     *  and the shot arms — NOT from the press: holding them from the press made the game see L+R+A at once, so every tap became a Power Shot and
      *  the normal shot was gone. A quick tap never holds L+R (a normal shot); a hold past the ring arms it (L+R held from 800 ms) and the lift
-     *  fires it. On an armed lift, Y goes up FIRST while L+R are still held, then L+R let go 80 ms later (the game reads L+R+Y = Power Shot).
+     *  fires it. On an armed lift, A goes up FIRST while L+R are still held, then L+R let go 80 ms later (the game reads L+R+A = Power Shot).
      *  On an unarmed lift (before 800 ms), it is a normal shot. There is no cancel after arming: the ring is the warning. The ring is timed from the original touch-down (fcPowerT0 is set by the caller), so the arm is at 800 ms from the press, not from the decision. */
     private void fcPowerStart(int s) {
         fcPowerSlot = s; fcPowerT0 = SystemClock.uptimeMillis(); fcPowerArmed = false; fcPowerSyn = -1;
         // L+R are NOT held yet: they are held only when the ring fills (fcPowerArm, 800 ms). Holding them from the press broke the normal shot —
-        // the game saw L+R+Y at once and every tap became a Power Shot.
+        // the game saw L+R+A at once and every tap became a Power Shot.
         postDelayed(fcPowerTick, 50);
     }
     private void fcPowerArm() {
         if (fcPowerSlot < 0 || fcPowerArmed) return;
         if (fcPowerSyn < 0) {
-            // Hold L+R now, at 800 ms (the ring filled): the game must see L+R+Y from here for the Power Shot to register.
+            // Hold L+R now, at 800 ms (the ring filled): the game must see L+R+A from here for the Power Shot to register.
             if (fcL < 0 || fcR < 0) return;
             int base = fcSynAlloc(2);
             if (base < 0) return;   // still no synthetic pointer free: stay a normal shot (the tick retries shortly)
@@ -1264,7 +1262,7 @@ final class TouchControls extends View {
         fcInvalidateCtl(fcShoot);   // the button glows — only SHOOT's rect (heat)
     }
     /** Ends the power-shot state: the timer stops, L+R let go now, the slot clears. The real pointer's own UP is the caller's job.
-     *  Used by a swipe and by a reset (the power shot is cancelled there, so L+R go at once). The armed lift does NOT use this — it uses fcPowerFirePending, which lets Y go up first. */
+     *  Used by a swipe and by a reset (the power shot is cancelled there, so L+R go at once). The armed lift does NOT use this — it uses fcPowerFirePending, which lets A go up first. */
     private void fcPowerStop() {
         removeCallbacks(fcPowerTick);
         if (fcPowerSyn >= 0) {
@@ -1275,7 +1273,7 @@ final class TouchControls extends View {
         fcPowerSyn = -1; fcPowerSlot = -1; fcPowerArmed = false;
         fcInvalidateCtl(fcShoot);   // the ring / glow goes away — only SHOOT's rect (heat)
     }
-    /** The lift when the power shot is armed: Y is about to go up (the caller sends the real UP right after this returns), so L+R stay held for the shot and let go shortly after, once the game has sampled the Power Shot. The power slot clears now (the touch is ending); the delayed release frees the synthetic block. */
+    /** The lift when the power shot is armed: A is about to go up (the caller sends the real UP right after this returns), so L+R stay held for the shot and let go shortly after, once the game has sampled the Power Shot. The power slot clears now (the touch is ending); the delayed release frees the synthetic block. */
     private void fcPowerFirePending() {
         removeCallbacks(fcPowerTick);
         if (fcPowerSyn >= 0) {
@@ -1297,7 +1295,7 @@ final class TouchControls extends View {
     }
 
 
-    /** A modifier held with a button (chip L+Y, driven pass R+B, through lob L+X): the real pointer lets go, the modifier goes down, the button taps, the modifier lets go. The modifier and the button go down together (fcStep sends consecutive zero-delay steps in one frame, then polls once) — the game never sees a lone L, so the lobbed through cannot trigger a forward run. */
+    /** A modifier held with a button (chip L+A, driven pass R+B, through lob L+X): the real pointer lets go, the modifier goes down, the button taps, the modifier lets go. The modifier and the button go down together (fcStep sends consecutive zero-delay steps in one frame, then polls once) — the game never sees a lone L, so the lobbed through cannot trigger a forward run. */
     private void fcCombo(int s, int mod, int btn) {
         if (mod < 0 || btn < 0) return;
         fcRelease(s);
@@ -1309,19 +1307,19 @@ final class TouchControls extends View {
         }, 2);
     }
 
-    /** Finesse shot (SHOOT swiped down, v17): ZR leads Y by 120 ms so the game registers the modifier before the shot, and the shot holds 280 ms so it has the power to lift and curl — the generic 120 ms hold is a weak low shot that stays on the ground. ZR is the finesse modifier in the user's custom settings (R was the modifier under Classic; R now sprints). The lead works now because the SHOOT press is deferred: no real Y was ever sent before ZR, so ZR genuinely goes down first (before the fix, the finger's Y was already held from touch-down and the game read a ground shot). SHOOT swipe-down only; there is no separate FINESSE button. */
+    /** Finesse shot (SHOOT swiped down, v17): ZR leads A by 120 ms so the game registers the modifier before the shot, and the shot holds 280 ms so it has the power to lift and curl — the generic 120 ms hold is a weak low shot that stays on the ground. ZR is the finesse modifier in the user's custom settings (R was the modifier under Classic; R now sprints). The lead works now because the SHOOT press is deferred: no real A was ever sent before ZR, so ZR genuinely goes down first (before the fix, the finger's A was already held from touch-down and the game read a ground shot). SHOOT swipe-down only; there is no separate FINESSE button. */
     private void fcFinesse(int s, int btn) {
         if (fcZr < 0 || btn < 0) return;
         fcRelease(s);
         fcPlay(new int[][] {
             {0, 0, MotionEvent.ACTION_DOWN, fcZr, 0, 0},          // ZR first: the finesse modifier leads
-            {FC_FINESSE_LEAD_MS, 1, MotionEvent.ACTION_DOWN, btn, 0, 0},   // 120 ms later, Y
+            {FC_FINESSE_LEAD_MS, 1, MotionEvent.ACTION_DOWN, btn, 0, 0},   // 120 ms later, A
             {FC_FINESSE_HOLD_MS, 1, MotionEvent.ACTION_UP, btn, 0, 0},     // 280 ms hold: the power to lift and curl
             {0, 0, MotionEvent.ACTION_UP, fcZr, 0, 0},
         }, 2);
     }
 
-    /** A lone helper tap (cross X, the standing tackle B): the real pointer lets go, the helper taps */
+    /** A lone helper tap (cross Y, the standing tackle X): the real pointer lets go, the helper taps */
     private void fcTapCtl(int s, int helper) {
         if (helper < 0) return;
         fcRelease(s);
