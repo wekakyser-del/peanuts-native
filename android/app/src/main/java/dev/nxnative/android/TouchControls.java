@@ -67,6 +67,9 @@ final class TouchControls extends View {
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (chip, driven pass, lob) holds
     private static final int FC_RUN_MIN_MS = 300;   // the run's L hold is at least this long, even on a quick lift — the v12 RUN auto-released after 250 ms and the game never registered it (v17: the run is a LONG PRESS on THROUGH down, L held for the full finger-down duration, at least 300 ms — the user corrected that Trigger Run is a long press, not a tap)
     private static final int FC_FINESSE_LEAD_MS = 120;   // the finesse modifier ZR leads A by this long, so the game registers it before the shot (was 60: too short — the game still sampled A first when the real finger had already held it; v14 defers the SHOOT press entirely, so ZR genuinely leads now)
+    private static final int FC_POWER_BTN_LEAD_MS = 200;   // v22: the POWER button presses A FIRST and adds L+R this long after. v21 sent L+R together with A, and the game read L+A as a CHIP shot; the working power shot (SHOOT hold) always had A down before L+R joined
+    private static final int FC_THROUGH_EARLY_COMMIT_MS = 160;   // v22: THROUGH's small-displacement hold commits at 160 ms (SHOOT keeps 90): a slow start of the down swipe (Trigger Run) can no longer commit X first — a committed X is a through pass that fires the moment the run takes the finger over
+    private static final int FC_CORNER_MIN_MS = 450;   // v24: the corner cross (THROUGH left / right) holds Y at least this long, even on a quick lift, so it never goes out weak by accident
     private static final int FC_MOD_RELEASE_MS = 80;   // v21: a modifier (ZR for the finesse) lets go this long AFTER its button — the game samples the modifier at the shot's release, exactly like the power shot's L+R (A up first, L+R 80 ms later); before v21 ZR and A went up in the same frame, so the release saw no modifier and the finesse came out as a plain ground shot
     private static final int FC_FINESSE_HOLD_MS = 400;   // the finesse shot holds this long, so it has the power to lift and curl (the generic 120 ms hold is a weak low shot that stays on the ground)
     private static final int FC_DECIDE_MS = 250;   // the SHOOT / THROUGH decision window, shared (v15, was FC_SHOOT_DECIDE_MS = 80 for SHOOT only): on touch-down the button is NOT sent yet — 250 ms to tell a tap from a swipe from a hold, so the swipe's synthetic sequence (finesse: ZR leads A; lob: L leads X; run: L alone) is never preceded by a real button the game already read (80 ms was too short: a deliberate swipe must travel 40 dp first, which typically takes longer than 80 ms, so the decision usually committed the real button before the swipe fired — every finesse came out a ground shot and every lob came out high). A tap's lift still fires its synthetic tap at once, so taps gain no latency; a hold past the window commits the real button.
@@ -180,7 +183,7 @@ final class TouchControls extends View {
                 float density = getResources().getDisplayMetrics().density;
                 float max = FC_EARLY_COMMIT_MAX_DP * density, axis = FC_EARLY_COMMIT_AXIS_DP * density;
                 boolean hold = dx * dx + dy * dy <= max * max && Math.abs(dx) <= axis && Math.abs(dy) <= axis;
-                long target = hold ? FC_EARLY_COMMIT_MS : FC_DECIDE_MS;
+                long target = hold ? (fcRole[fcCtl[s]] == FC_MID ? FC_THROUGH_EARLY_COMMIT_MS : FC_EARLY_COMMIT_MS) : FC_DECIDE_MS;   // v22: THROUGH waits longer (see FC_THROUGH_EARLY_COMMIT_MS)
                 if (el < target) {   // still deciding: wake at the early-commit time or the window's end, whichever is sooner, and never more than 30 ms out — polling lets a hold commit promptly once it is past 90 ms with small displacement, while a swipe keeps the full window
                     wait = Math.min(wait, Math.min(target - el, 30));
                     continue;
@@ -377,6 +380,7 @@ final class TouchControls extends View {
         fcPowerStop();   // a power-shot hold ends too (its modifiers must not stay held)
         fcRunEndNow();   // a Trigger Run's L lets go too (a reset is a hard stop)
         fcFinReleaseNow();   // a late finesse's ZR lets go too
+        fcCornerEnd();   // and a corner cross's Y
         removeCallbacks(fcDecide); Arrays.fill(fcPend, false);   // a pending SHOOT / THROUGH decision ends too — its button was never sent, so nothing to release
         fcTackleStop();   // the defense sprint stops too (an X tap in flight must not stay held)
         // A delayed L+R release after an armed shot (fcPowerFirePending) is cancelled here and the modifiers let go now — the reset is a hard stop.
@@ -587,7 +591,7 @@ final class TouchControls extends View {
         fcPlace(big, FC_BIG, w, h, u);
         if (fcAttack) {
             fcStyle(a, FC_C_RED, "\u2191 \u2193 \u2190 \u2192");      // SHOOT: chip up, finesse down, fake shot L/R — chevrons up, down, left, right
-            fcStyle(mid, FC_C_AMBER, "\u2191 \u2193");               // THROUGH: lob up, forward run down (FC Mobile: the run is the down swipe); tap = ground through — chevrons up, down
+            fcStyle(mid, FC_C_AMBER, "\u2191 \u2193 \u2190 \u2192");               // THROUGH (v23: left / right = corner cross): lob up, forward run down (FC Mobile: the run is the down swipe); tap = ground through — chevrons up, down
             fcStyle(low, FC_C_BLUE, "\u2191 \u2192 \u2193 \u2190");   // PASS: cross up, driven right, lofted down, pass and go left — UNCHANGED, exactly as it was (the user was explicit: same old settings, all its arrows, working)
             fcStyle(big, FC_C_GREEN, "\u2191 \u2192 \u2193 \u2190");  // SPRINT & SKILL: any swipe is a skill move — chevrons all four
         } else {
@@ -1091,7 +1095,7 @@ final class TouchControls extends View {
             if (haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             return;
         }
-        if (role == FC_POWER) { fcPowerSlot = s; fcPowerT0 = SystemClock.uptimeMillis(); fcPowerArmed = false; fcPowerSyn = -1; fcPowerArm(); }   // v21 POWER button: L+R go down FIRST, then the real A below — the game sees L+R+A, a power shot; holding charges it, the lift fires it (fcUp: A up first, L+R 80 ms later)
+        if (role == FC_POWER) { fcPowerSlot = s; fcPowerT0 = SystemClock.uptimeMillis(); fcPowerArmed = false; fcPowerSyn = -1; postDelayed(fcPowerBtnArm, FC_POWER_BTN_LEAD_MS); }   // v22 POWER button: the real A goes down below FIRST, L+R join FC_POWER_BTN_LEAD_MS later (fcPowerBtnArm) — L+R sent with A made a chip shot; the lift fires the power shot (fcUp: A up first, L+R 80 ms later). Lifted before the lead, it is a plain shot.
         send(MotionEvent.ACTION_DOWN, id, x, y);   // every other button: the press starts at once, no waiting
         fcSent[s] = true;
         if (haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);   // a light tick on the press, FC Mobile feel: once, on touch-down (poll() does not tick in FC mode, so it never doubles)
@@ -1115,6 +1119,7 @@ final class TouchControls extends View {
     private void fcUp(int id, float x, float y) {
         int s = fcFind(id);
         if (s < 0) { send(MotionEvent.ACTION_UP, id, x, y); return; }   // a touchscreen finger
+        if (s == fcCornOwner) fcCornerLift();   // v24: the corner cross lets go with the lift, after its minimum hold
         if (s == fcFinOwner) { fcFinOwner = -1; postDelayed(fcFinRelease, FC_MOD_RELEASE_MS); }   // a late finesse: the real A goes up below, ZR lets go 80 ms after it
         if (fcGkOwner == s) fcGkEnd();
         if (s == fcRunOwner) fcRunEnd();   // a Trigger Run is holding L: let go (at least 300 ms from its start)
@@ -1187,7 +1192,12 @@ final class TouchControls extends View {
         boolean vertical = Math.abs(dy) >= Math.abs(dx);
         boolean up = vertical && dy < 0, down = vertical && dy > 0;
         boolean right = !vertical && dx > 0, left = !vertical && dx < 0;
-        if (role == FC_MID && fcAttack && (left || right)) return;   // THROUGH left / right: no action — the run moved to the down swipe. The window stays open on purpose (the pending flag is NOT cleared, the touch is NOT marked fired): a lift is still a synthetic ground-through tap, a hold past the window still commits the real X, and a later move can still resolve up or down. Returning before fcFired is set is what keeps all three true.
+        if (role == FC_MID && fcAttack && (left || right)) {   // v23: THROUGH left / right = the CORNER cross — Y (the cross button) is held for as long as the finger stays down (hold = power, lift = kick), because the game ignores X in a corner kick and the overlay cannot tell a corner from open play
+            fcPend[s] = false; fcFired[s] = true;
+            fcCornerStart(s);
+            return;
+        }
+        if (false) return;   // THROUGH left / right: no action — the run moved to the down swipe. The window stays open on purpose (the pending flag is NOT cleared, the touch is NOT marked fired): a lift is still a synthetic ground-through tap, a hold past the window still commits the real X, and a later move can still resolve up or down. Returning before fcFired is set is what keeps all three true.
         if (fcPend[s]) fcPend[s] = false;   // an action swipe inside the decision window: the deferred button is never sent — the swipe's own synthetic sequence sends it (finesse: ZR leads A by 120 ms; lob: L leads X; run: L alone)
         if (s == fcPowerSlot) fcPowerStop();   // a swipe takes the touch over (fake shot / finesse / chip): the power shot is off, so its modifiers must not stay held
         if (s == fcTackleSlot) fcTackleStop();   // a swipe takes the touch over: the defense sprint stops (the swipe-left tackle is a single X tap)
@@ -1275,8 +1285,15 @@ final class TouchControls extends View {
     }
     /** Ends the power-shot state: the timer stops, L+R let go now, the slot clears. The real pointer's own UP is the caller's job.
      *  Used by a swipe and by a reset (the power shot is cancelled there, so L+R go at once). The armed lift does NOT use this — it uses fcPowerFirePending, which lets A go up first. */
+    private final Runnable fcPowerBtnArm = new Runnable() {   // v22: POWER's L+R, after A is already down
+        @Override public void run() {
+            int ps = fcPowerSlot;
+            if (ps < 0 || fcPowerArmed || fcCtl[ps] < 0 || fcRole[fcCtl[ps]] != FC_POWER || fcPid[ps] < 0) return;
+            fcPowerArm();
+        }
+    };
     private void fcPowerStop() {
-        removeCallbacks(fcPowerTick);
+        removeCallbacks(fcPowerTick); removeCallbacks(fcPowerBtnArm);
         if (fcPowerSyn >= 0) {
             fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerSyn, fcL, 0, 0);
             fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerSyn + 1, fcR, 0, 0);
@@ -1334,6 +1351,42 @@ final class TouchControls extends View {
     // v21: a finesse swipe that arrives AFTER the early commit already sent the real A. Pressing A a second time would be read as a double
     // shot press (a LOW DRIVEN shot — the ground finesse), so the real A is kept and only ZR is added: A + ZR held together, the lift lets
     // A go and ZR follows 80 ms later (fcUp). No second A ever goes out.
+    // v23 CORNER: THROUGH swiped left / right holds Y (the cross button) on a synthetic pointer until the finger lifts (a 6 s cap): hold to charge the cross, lift to kick. The real finger lets go of X first (nothing was ever sent inside the decision window).
+    private int fcCornSyn = -1, fcCornOwner = -1, fcCornCtl = -1;
+    private long fcCornT0;
+    private final Runnable fcCornCap = new Runnable() {
+        @Override public void run() { fcCornerEnd(); }
+    };
+    private void fcCornerStart(int s) {
+        if (fcY < 0 || fcCornSyn >= 0) return;
+        fcRelease(s);
+        int slot = fcSynAlloc(1);
+        if (slot < 0) return;
+        fcCornSyn = slot; fcCornOwner = s; fcCornCtl = fcCtl[s]; fcCornT0 = SystemClock.uptimeMillis();
+        fcInvalidateCtl(fcCornCtl);
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + slot, fcY, 0, 0);
+        postDelayed(fcCornCap, 6000);
+        poll();
+    }
+    private final Runnable fcCornMin = new Runnable() {
+        @Override public void run() { fcCornerEnd(); }
+    };
+    /** The lift: let Y go at once if it has been held FC_CORNER_MIN_MS, otherwise when it reaches it (v24) */
+    private void fcCornerLift() {
+        fcCornOwner = -1;
+        long el = SystemClock.uptimeMillis() - fcCornT0;
+        if (el >= FC_CORNER_MIN_MS) fcCornerEnd();
+        else postDelayed(fcCornMin, FC_CORNER_MIN_MS - el);
+    }
+    private void fcCornerEnd() {
+        removeCallbacks(fcCornCap); removeCallbacks(fcCornMin);
+        if (fcCornSyn < 0) return;
+        int lit = fcCornCtl; fcCornCtl = -1;
+        fcSendSyn(MotionEvent.ACTION_UP, 100 + fcCornSyn, fcY, 0, 0);
+        fcSynFree(fcCornSyn, 1); fcCornSyn = -1; fcCornOwner = -1;
+        if (lit >= 0) fcInvalidateCtl(lit);
+        poll();
+    }
     private int fcFinSyn = -1, fcFinOwner = -1;   // the synthetic-pointer slot holding ZR for a late finesse, and the finger slot that owns it
     private final Runnable fcFinRelease = new Runnable() {
         @Override public void run() { fcFinReleaseNow(); }
@@ -1807,7 +1860,7 @@ final class TouchControls extends View {
                 } else if (isFcBtn) {
                     if (isFcGame) {
                         // FC Mobile exact (v14): a flat semi-transparent near-black fill (v17: alpha 128, 50% — the game's text shows through; was 242 opaque) and a THIN ring in the button's colour. Pressed, the fill brightens slightly and a thin bright halo ring appears just outside it (drawn below, in the held block).
-                        if (i == pc && fcPowerArmed) {   // power shot armed: the bright orange fill (the armed state indicator) instead of the flat black
+                        if ((i == pc && fcPowerArmed) || (i == fcCornCtl && fcCornSyn >= 0)) {   // power shot armed: the bright orange fill (the armed state indicator) instead of the flat black
                             fill.setColor(Color.argb(alpha(0.85f), 255, 109, 0));
                         } else {
                             fill.setColor(held ? Color.argb(128, 0x2E, 0x2E, 0x2E) : Color.argb(128, 0x14, 0x14, 0x14));
@@ -1826,7 +1879,7 @@ final class TouchControls extends View {
                         fill.setColor(Color.argb(alpha(0.35f), 0, 0, 0));
                         c.drawCircle(cx[i] + rr * 0.05f, cy[i] + rr * 0.08f, rr * 1.02f, fill);
                         fcNeonHalo(c, cx[i], cy[i], rr, ringCol, held);   // the neon halo behind the ring, so it glows even at rest
-                        if (i == pc && fcPowerArmed) {   // power shot armed: the bright orange fill (the armed state indicator) instead of the black gradient
+                        if ((i == pc && fcPowerArmed) || (i == fcCornCtl && fcCornSyn >= 0)) {   // power shot armed: the bright orange fill (the armed state indicator) instead of the black gradient
                             fill.setColor(Color.argb(alpha(0.85f), 255, 109, 0));
                             c.drawCircle(cx[i], cy[i], rr, fill);
                         } else fcBlackFill(c, cx[i], cy[i], rr, held, 0.5f);   // the black 3D fill at 50% (v17: the game's text shows through), brighter when pressed
