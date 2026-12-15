@@ -597,7 +597,7 @@ final class TouchControls extends View {
         } else {
             a = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay, rShoot, "SLIDE");
             mid = add(BUTTON, B, 0, SHAPE_ROUND, mx, my, rMed, "2ND DEF");   // v17: B is the teammate press (2ND DEF) in the user's custom settings (R is only the sprint)
-            low = add(BUTTON, L, 0, SHAPE_ROUND, px, py, rPass, "SWITCH");
+            low = add(BUTTON, ZL, 0, SHAPE_ROUND, px, py, rPass, "SWITCH");   // user 2026-12-15: in-game Player Run + Switch rows are linked and both set to ZL, so SWITCH sends ZL (L is protect/jostle now)
             big = add(BUTTON, R, 0, SHAPE_ROUND, bx, by, rBig, "SPRINT\n& TACKLE");   // R only (a fast sprint) while held — X is NOT in the mask, and no X tap fires on the press any more (even one lunge broke the sprint stride, so the defender only tracked the carrier). Tackle with a swipe left or right (a single X tap) or with the TACKLE button (X).
         }
         fcShoot = a;   // the SHOOT / SLIDE control (role FC_A): the SHOOT swipe-down finesse presses A on it with a synthetic pointer, so it needs its index
@@ -671,7 +671,7 @@ final class TouchControls extends View {
         // The helpers, far off the view (their radius is a few pixels: no real touch reaches them, and only a synthetic touch at their exact centre drives them)
         float hr = 0.005f * h, hx = -0.6f * w;
         fcR = add(BUTTON, R, 0, SHAPE_ROUND, hx, -0.5f * h, hr, "");
-        fcL = add(BUTTON, L, 0, SHAPE_ROUND, hx - 0.1f * w, -0.5f * h, hr, "");
+        fcL = add(BUTTON, ZL, 0, SHAPE_ROUND, hx - 0.1f * w, -0.5f * h, hr, "");   // user 2026-12-15: the L-modifier helper sends ZL — Player Run/Switch rows are linked and set to ZL in-game, so chip/lob/pass-and-go/power/lane-change combos use ZL; physical L is protect/jostle
         fcX = add(BUTTON, X, 0, SHAPE_ROUND, hx - 0.2f * w, -0.5f * h, hr, "");
         fcY = add(BUTTON, Y, 0, SHAPE_ROUND, hx - 0.3f * w, -0.5f * h, hr, "");
         fcB = add(BUTTON, B, 0, SHAPE_ROUND, hx - 0.4f * w, -0.5f * h, hr, "");
