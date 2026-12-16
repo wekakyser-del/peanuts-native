@@ -1294,8 +1294,8 @@ final class TouchControls extends View {
             int base = fcSynAlloc(2);
             if (base < 0) return;   // still no synthetic pointer free: stay a normal shot (the tick retries shortly)
             fcPowerSyn = base;
+            fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 1, fcR, 0, 0);   // R first, then ZL: ZL+A alone reads as a chip (user 2026-12-16, v24 power became chip)
             fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base, fcL, 0, 0);
-            fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 1, fcR, 0, 0);
             poll();
         }
         // L+R are held now: the ring filling marks the shot as armed (the button glows).
@@ -1322,13 +1322,17 @@ final class TouchControls extends View {
     private void fcPowerBtnNext() {
         if (fcPbSyn < 0) return;
         int b = 100 + fcPbSyn;
-        if (fcPbStage == 1) {   // L+R join the held A together
-            fcSendSyn(MotionEvent.ACTION_DOWN, b + 1, fcL, 0, 0); fcSendSyn(MotionEvent.ACTION_DOWN, b + 2, fcR, 0, 0);
+        if (fcPbStage == 1) {   // R joins first (user 2026-12-16: ZL+A alone reads as a chip, so ZL must never lead R)
+            fcSendSyn(MotionEvent.ACTION_DOWN, b + 2, fcR, 0, 0);
             fcPbStage = 2; poll();
-            postDelayed(fcPbStep, FC_POWER_BTN_HOLD_MS - FC_POWER_BTN_LEAD_MS);
-        } else if (fcPbStage == 2) {   // A up FIRST (the shot fires as a power shot while L+R are still held)
-            fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);
+            postDelayed(fcPbStep, FC_POWER_BTN_LEAD_MS / 2);
+        } else if (fcPbStage == 2) {   // then ZL, with R already held: ZL+R+A = Power Shot, not chip
+            fcSendSyn(MotionEvent.ACTION_DOWN, b + 1, fcL, 0, 0);
             fcPbStage = 3; poll();
+            postDelayed(fcPbStep, FC_POWER_BTN_HOLD_MS - FC_POWER_BTN_LEAD_MS - FC_POWER_BTN_LEAD_MS / 2);
+        } else if (fcPbStage == 3) {   // A up FIRST (the shot fires as a power shot while ZL+R are still held)
+            fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);
+            fcPbStage = 4; poll();
             postDelayed(fcPbStep, FC_MOD_RELEASE_MS);
         } else fcPowerBtnStop();
     }
@@ -1337,8 +1341,9 @@ final class TouchControls extends View {
         removeCallbacks(fcPbStep);
         if (fcPbSyn < 0) return;
         int b = 100 + fcPbSyn;
-        if (fcPbStage == 1 || fcPbStage == 2) fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);
-        if (fcPbStage >= 2) { fcSendSyn(MotionEvent.ACTION_UP, b + 1, fcL, 0, 0); fcSendSyn(MotionEvent.ACTION_UP, b + 2, fcR, 0, 0); }
+        if (fcPbStage >= 1 && fcPbStage <= 3) fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);
+        if (fcPbStage >= 3) fcSendSyn(MotionEvent.ACTION_UP, b + 1, fcL, 0, 0);
+        if (fcPbStage >= 2) fcSendSyn(MotionEvent.ACTION_UP, b + 2, fcR, 0, 0);
         fcSynFree(fcPbSyn, 3); fcPbSyn = -1; fcPbStage = 0;
         poll();
     }
