@@ -468,6 +468,10 @@ android {
     }
     signingConfigs {
         if (nxLive || nxRelease) live { storeFile file(signStore); storePassword signPass; keyAlias signAlias; keyPassword signPass }   // PEANUTS: nxRelease too
+        // FC fork: fixed debug key from CI secret (FC_DEBUG_KEYSTORE path env), so builds install as updates.
+        // Without the env (local builds) AGP's default debug key is used.
+        def fcKs = System.getenv('FC_DEBUG_KEYSTORE')
+        if (fcKs) debug { storeFile file(fcKs); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' }
     }
     buildTypes {
         debug { jniDebuggable true }

@@ -158,7 +158,7 @@ final class TouchControls extends View {
     private final int[] fcColor = new int[MAX];   // an FC action button's fill color (0 = the standard black fill); set in layoutFc()
     private final String[] fcArrow = new String[MAX];   // the swipe arrows drawn inside an FC button ("" = none); set in layoutFc(), flips with the set
     private int fcZl = -1;   // v26: the ZL helper (Trigger Run)
-    private int fcLs = -1, fcR = -1, fcL = -1, fcX = -1, fcY = -1, fcB = -1, fcZr = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers (fcZr is the ZR helper, v17: the finesse modifier in the user's custom settings)
+    private int fcLs = -1, fcR = -1, fcL = -1, fcLp = -1, fcX = -1, fcY = -1, fcB = -1, fcZr = -1, fcRs = -1;   // the layout's indices: the left stick and the helpers (fcZr is the ZR helper, v17: the finesse modifier in the user's custom settings)
     private int fcShoot = -1;   // the SHOOT / SLIDE control (role FC_A): the FINESSE and POWER sequences press A on it with a synthetic pointer, so they need its index
     private int fcRStick = -1;   // the visible small R joystick (role FC_RS, v18): a real right-stick control the finger drives, distinct from the hidden fcRs helper the scripted skills / dive press
     private int fcRsSynPtr = -1;   // the synthetic pointer currently holding the hidden fcRs helper, -1 none: grabbing the visible R stick releases it, so a scripted flick / skill never fights the held R stick
@@ -229,7 +229,7 @@ final class TouchControls extends View {
     private final Runnable fcPowerRelease = new Runnable() {
         @Override public void run() {
             if (fcPowerRelSyn < 0) return;   // already released (a reset cleared it)
-            fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerRelSyn, fcL, 0, 0);
+            fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerRelSyn, fcLp, 0, 0);
             fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerRelSyn + 1, fcR, 0, 0);
             fcSynFree(fcPowerRelSyn, 2);
             fcPowerRelSyn = -1;
@@ -402,7 +402,7 @@ final class TouchControls extends View {
         // A delayed L+R release after an armed shot (fcPowerFirePending) is cancelled here and the modifiers let go now — the reset is a hard stop.
         removeCallbacks(fcPowerRelease);
         if (fcPowerRelSyn >= 0) {
-            fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerRelSyn, fcL, 0, 0);
+            fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerRelSyn, fcLp, 0, 0);
             fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerRelSyn + 1, fcR, 0, 0);
             fcSynFree(fcPowerRelSyn, 2);
             fcPowerRelSyn = -1;
@@ -676,9 +676,10 @@ final class TouchControls extends View {
         fcY = add(BUTTON, Y, 0, SHAPE_ROUND, hx - 0.3f * w, -0.5f * h, hr, "");
         fcB = add(BUTTON, B, 0, SHAPE_ROUND, hx - 0.4f * w, -0.5f * h, hr, "");
         fcZl = add(BUTTON, ZL, 0, SHAPE_ROUND, hx - 0.7f * w, -0.5f * h, hr, "");   // v26: Trigger Run's button
+        fcLp = add(BUTTON, L, 0, SHAPE_ROUND, hx - 0.8f * w, -0.5f * h, hr, "");   // physical L, power shot only: ZL+R+A reads as chip in the user's scheme (2026-12-17), L+R+A was the working power combo
         fcZr = add(BUTTON, ZR, 0, SHAPE_ROUND, hx - 0.6f * w, -0.5f * h, hr, "");   // v17: the ZR helper — the finesse modifier in the user's custom settings (the finesse sequence presses ZR, not R)
         fcRs = add(STICK, 0, 1, SHAPE_ROUND, hx - 0.5f * w, -0.5f * h, hr, "");
-        for (int k : new int[] {fcR, fcL, fcX, fcY, fcB, fcZr, fcZl, fcRs}) if (k >= 0) fcHidden[k] = true;
+        for (int k : new int[] {fcR, fcL, fcLp, fcX, fcY, fcB, fcZr, fcZl, fcRs}) if (k >= 0) fcHidden[k] = true;
     }
 
     /** An FC action button's look: its ring colour and its swipe directions, drawn as small chevrons outside the ring (they belong to the action, so they flip with the set) */
@@ -1290,12 +1291,12 @@ final class TouchControls extends View {
         if (fcPowerSlot < 0 || fcPowerArmed) return;
         if (fcPowerSyn < 0) {
             // Hold L+R now, at 800 ms (the ring filled): the game must see L+R+A from here for the Power Shot to register.
-            if (fcL < 0 || fcR < 0) return;
+            if (fcLp < 0 || fcR < 0) return;
             int base = fcSynAlloc(2);
             if (base < 0) return;   // still no synthetic pointer free: stay a normal shot (the tick retries shortly)
             fcPowerSyn = base;
             fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 1, fcR, 0, 0);   // R first, then ZL: ZL+A alone reads as a chip (user 2026-12-16, v24 power became chip)
-            fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base, fcL, 0, 0);
+            fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base, fcLp, 0, 0);
             poll();
         }
         // L+R are held now: the ring filling marks the shot as armed (the button glows).
@@ -1327,7 +1328,7 @@ final class TouchControls extends View {
             fcPbStage = 2; poll();
             postDelayed(fcPbStep, FC_POWER_BTN_LEAD_MS / 2);
         } else if (fcPbStage == 2) {   // then ZL, with R already held: ZL+R+A = Power Shot, not chip
-            fcSendSyn(MotionEvent.ACTION_DOWN, b + 1, fcL, 0, 0);
+            fcSendSyn(MotionEvent.ACTION_DOWN, b + 1, fcLp, 0, 0);
             fcPbStage = 3; poll();
             postDelayed(fcPbStep, FC_POWER_BTN_HOLD_MS - FC_POWER_BTN_LEAD_MS - FC_POWER_BTN_LEAD_MS / 2);
         } else if (fcPbStage == 3) {   // A up FIRST (the shot fires as a power shot while ZL+R are still held)
@@ -1342,7 +1343,7 @@ final class TouchControls extends View {
         if (fcPbSyn < 0) return;
         int b = 100 + fcPbSyn;
         if (fcPbStage >= 1 && fcPbStage <= 3) fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);
-        if (fcPbStage >= 3) fcSendSyn(MotionEvent.ACTION_UP, b + 1, fcL, 0, 0);
+        if (fcPbStage >= 3) fcSendSyn(MotionEvent.ACTION_UP, b + 1, fcLp, 0, 0);
         if (fcPbStage >= 2) fcSendSyn(MotionEvent.ACTION_UP, b + 2, fcR, 0, 0);
         fcSynFree(fcPbSyn, 3); fcPbSyn = -1; fcPbStage = 0;
         poll();
@@ -1350,7 +1351,7 @@ final class TouchControls extends View {
     private void fcPowerStop() {
         removeCallbacks(fcPowerTick);
         if (fcPowerSyn >= 0) {
-            fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerSyn, fcL, 0, 0);
+            fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerSyn, fcLp, 0, 0);
             fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPowerSyn + 1, fcR, 0, 0);
             fcSynFree(fcPowerSyn, 2);
         }
