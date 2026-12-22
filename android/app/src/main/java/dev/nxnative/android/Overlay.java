@@ -97,7 +97,7 @@ final class Overlay {
     private int ticks, thermal = -1, level = -1, noted = -2, batLevel = -1;
     private float headroom = Float.NaN, batTemp = Float.NaN;
     private boolean charging;
-    private long notedAt;
+    private long notedAt, tempLoggedAt;   // tempLoggedAt: last [fc-temp] log line (v27, once a minute while the game runs)
     private final float[] rate = new float[6];
 
     // The memory, read every 2 s on a thread of its own (ActivityManager.getMemoryInfo is a call into the system server; the UI thread only formats what it last read)
@@ -199,6 +199,28 @@ final class Overlay {
     }
 
     private static final int[] DOT = {0xFF4CAF50, 0xFFFFC107, 0xFFF44336};
+
+    /** v27: one [fc-temp] line a minute into the game log (battery + SoC temperature, fps, thermal status/headroom), from the same sources the overlay
+     *  displays (readBattery, SocTemp, Native.fps). Called from GameActivity's 500 ms tick only while the game runs resumed, so it stops in the
+     *  background; the readings are the cheap sticky-broadcast / cached-zone ones, once a minute. */
+    void tempLog() {
+        long now = SystemClock.elapsedRealtime();
+        if (tempLoggedAt != 0 && now - tempLoggedAt < 60000) return;
+        tempLoggedAt = now;
+        int t = ticks; ticks = 1;   // readBattery/readThermal throttle on ticks % 4, which only advances while the overlay shows: force a fresh read
+        readBattery();
+        readThermal();
+        ticks = t;
+        boolean fresh = Native.fps(rate);
+        int soc = dev.peanuts.overlay.SocTemp.celsius();
+        Native.note(String.format(Locale.ROOT, "[fc-temp] battery=%sC soc=%sC fps=%s thermal=%d headroom=%s charging=%s",
+                Float.isNaN(batTemp) ? "?" : String.format(Locale.ROOT, "%.1f", batTemp),
+                soc == dev.peanuts.overlay.SocTemp.NONE ? "?" : String.valueOf(soc),
+                fresh ? String.format(Locale.ROOT, "%.0f", rate[0]) : "?",
+                thermal,
+                Float.isNaN(headroom) ? "?" : String.format(Locale.ROOT, "%.2f", headroom),
+                charging ? "yes" : "no"));
+    }
 
     /** The text for the top-right view, or null when no item there is on */
     CharSequence tick() {

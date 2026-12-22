@@ -67,8 +67,8 @@ final class TouchControls extends View {
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (chip, driven pass, lob) holds
     private static final int FC_RUN_MIN_MS = 300;   // the run's L hold is at least this long, even on a quick lift — the v12 RUN auto-released after 250 ms and the game never registered it (v17: the run is a LONG PRESS on THROUGH down, L held for the full finger-down duration, at least 300 ms — the user corrected that Trigger Run is a long press, not a tap)
     private static final int FC_FINESSE_LEAD_MS = 120;   // the finesse modifier ZR leads A by this long, so the game registers it before the shot (was 60: too short — the game still sampled A first when the real finger had already held it; v14 defers the SHOOT press entirely, so ZR genuinely leads now)
-    private static final int FC_POWER_BTN_HOLD_MS = 550;   // user 2026-12-15: 550 (700 was too strong); v25 scripted press: A down, ZL+R join after the lead, A up at this time, ZL+R 80 ms later — a tap does it all
-    private static final int FC_POWER_BTN_LEAD_MS = 200;   // v22: the POWER button presses A FIRST and adds L+R this long after. v21 sent L+R together with A, and the game read L+A as a CHIP shot; the working power shot (SHOOT hold) always had A down before L+R joined
+    private static final int FC_POWER_BTN_HOLD_MS = 550;   // user 2026-12-15: 550 (700 was too strong); v27 scripted press: L+R down first, A joins after the lead and holds this long, A up, L+R 80 ms later — a tap does it all
+    private static final int FC_POWER_BTN_LEAD_MS = 150;   // v27: L+R lead A by this long. A-first (v22-v26) made the game lock in a normal shot before the modifiers arrived: the user tested v26 and got a very strong shot, not a real Power Shot. Chip is ZL in his scheme, so L leading cannot read as chip
     private static final int FC_THROUGH_EARLY_COMMIT_MS = 160;   // v22: THROUGH's small-displacement hold commits at 160 ms (SHOOT keeps 90): a slow start of the down swipe (Trigger Run) can no longer commit X first — a committed X is a through pass that fires the moment the run takes the finger over
     private static final int FC_CORNER_MIN_MS = 250, FC_CORNER_MAX_MS = 1000;   // v26: min 250 (was 450) and a 1 s ceiling — the corner cross was too strong (v24's 450 ms minimum plus the finger's own hold)
     private static final int FC_CORNER_MIN_MS_OLD = 450;   // v24: the corner cross (THROUGH left / right) holds Y at least this long, even on a quick lift, so it never goes out weak by accident
@@ -1312,28 +1312,25 @@ final class TouchControls extends View {
         @Override public void run() { fcPowerBtnNext(); }
     };
     private void fcPowerBtnGo(int ctl) {
-        if (fcPbSyn >= 0 || fcL < 0 || fcR < 0 || ctl < 0) return;
+        if (fcPbSyn >= 0 || fcLp < 0 || fcR < 0 || ctl < 0) return;
         int base = fcSynAlloc(3);
         if (base < 0) return;
         fcPbSyn = base; fcPbCtl = ctl; fcPbStage = 1;
-        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base, ctl, 0, 0);   // A first
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 2, fcR, 0, 0);   // v27: modifiers first (R, then physical L), A after the lead
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 1, fcLp, 0, 0);
         poll();
         postDelayed(fcPbStep, FC_POWER_BTN_LEAD_MS);
     }
     private void fcPowerBtnNext() {
         if (fcPbSyn < 0) return;
         int b = 100 + fcPbSyn;
-        if (fcPbStage == 1) {   // R joins first (user 2026-12-16: ZL+A alone reads as a chip, so ZL must never lead R)
-            fcSendSyn(MotionEvent.ACTION_DOWN, b + 2, fcR, 0, 0);
+        if (fcPbStage == 1) {   // A joins with L+R already held: the game reads L+R+A from the start, a real Power Shot
+            fcSendSyn(MotionEvent.ACTION_DOWN, b, fcPbCtl, 0, 0);
             fcPbStage = 2; poll();
-            postDelayed(fcPbStep, FC_POWER_BTN_LEAD_MS / 2);
-        } else if (fcPbStage == 2) {   // then ZL, with R already held: ZL+R+A = Power Shot, not chip
-            fcSendSyn(MotionEvent.ACTION_DOWN, b + 1, fcLp, 0, 0);
-            fcPbStage = 3; poll();
-            postDelayed(fcPbStep, FC_POWER_BTN_HOLD_MS - FC_POWER_BTN_LEAD_MS - FC_POWER_BTN_LEAD_MS / 2);
-        } else if (fcPbStage == 3) {   // A up FIRST (the shot fires as a power shot while ZL+R are still held)
+            postDelayed(fcPbStep, FC_POWER_BTN_HOLD_MS);
+        } else if (fcPbStage == 2) {   // A up FIRST (the shot fires while L+R are still held)
             fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);
-            fcPbStage = 4; poll();
+            fcPbStage = 3; poll();
             postDelayed(fcPbStep, FC_MOD_RELEASE_MS);
         } else fcPowerBtnStop();
     }
@@ -1342,9 +1339,9 @@ final class TouchControls extends View {
         removeCallbacks(fcPbStep);
         if (fcPbSyn < 0) return;
         int b = 100 + fcPbSyn;
-        if (fcPbStage >= 1 && fcPbStage <= 3) fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);
-        if (fcPbStage >= 3) fcSendSyn(MotionEvent.ACTION_UP, b + 1, fcLp, 0, 0);
-        if (fcPbStage >= 2) fcSendSyn(MotionEvent.ACTION_UP, b + 2, fcR, 0, 0);
+        if (fcPbStage == 2) fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);   // v27 stages: 1 = L+R held, 2 = A held too, 3 = A already up
+        if (fcPbStage >= 1) fcSendSyn(MotionEvent.ACTION_UP, b + 1, fcLp, 0, 0);
+        if (fcPbStage >= 1) fcSendSyn(MotionEvent.ACTION_UP, b + 2, fcR, 0, 0);
         fcSynFree(fcPbSyn, 3); fcPbSyn = -1; fcPbStage = 0;
         poll();
     }
