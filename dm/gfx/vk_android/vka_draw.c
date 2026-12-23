@@ -34,6 +34,12 @@ static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
 static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace line's sample (DM_VK_PACE_PROF): one draw in g_prof_every
 static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
+// FC v28: adaptive dedup shutoff. In FC 27 the dedup checks below hit ~0% (driver segments bound again 0%, push sets skipped 0%, vertex input/buffers kept 0%
+// in the user's logs), so their compares are pure CPU cost. After 1800 submissions the hit rates are judged once; a check under 1% hits (with enough attempts)
+// is turned off for the rest of the session and one log line says so. Every check is an optimization with a correct fallback (fill/push/build again), so turning
+// one off can only cost the saving it was not making anyway; a later scene that would have hit simply pays the un-optimized path. DM_VK_ADAPT_DEDUP=0 disables
+// the adaptation. DM_VK_PUSH_DELTA stays on: it hits (27% of descriptors written) and needs push_same's compare, so only the dedup skip decision is dropped there.
+static int g_adapt_memo_off, g_adapt_push_off, g_adapt_vin_off, g_adapt_done; static uint64_t g_adapt_subs;
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
 static int g_vattr_clear = 1;   // DM_VK_VATTR_CLEAR: a BindVertexAttribState replaces the whole attribute state, as the Metal backend does (S.nattr = b->n);
                                 // 0 = the old merge, where the attributes past its count keep the earlier binds' formats and offsets
@@ -171,6 +177,8 @@ static void ds_forget(void);   // PEANUTS(upstream-candidate) (below)
 static void drv_memo_reset(void);
 static void rp_miss_reset(void);   // g_miss_n, below: a submission's draws start the render-area miss count again
 static void tbc_reset(void);   // PEANUTS: (below)
+static uint64_t g_dm_hit, g_dm_miss, g_pd_skip_all, g_pd_push_all, g_vin_kept, g_vin_built, g_vb_kept, g_vb_bound;   // FC v28: defined with their checks below; declared here for the adaptive judge in vka_draw_sub_begin
+static int g_drv_memo = 1, g_drv_stamp = 1;   // FC v28: likewise (was defined with drv_memo_reset below)
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_cb = cb; g_slot = slot % NSLOT; vka_dyn_invalidate();
     rp_miss_reset();
@@ -178,8 +186,27 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     drv_memo_reset();   // the last submission's scratch spans go with its fence
     tbc_reset();   // PEANUTS: so do the copies of read-only texel buffers (tbuf_view)
     g_prof_all = VKA_ENV("DM_VK_PROF", 0) != 0; g_prof = g_prof_all; g_prof_every = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0 ? VKA_ENV("DM_VK_PACE_PROF", 16) : 0; g_dyn_filter = VKA_ENV("DM_VK_DYN_FILTER", !V.qcom_old); g_pass_keep = VKA_ENV("DM_VK_PASS_KEEP", 1); g_vb_filter = VKA_ENV("DM_VK_VB_FILTER", 1); g_inst_on = VKA_ENV("DM_VK_INSTANCE", 0);   // live: from this submission; PEANUTS(upstream-candidate): !V.qcom_old
-    g_vin_skip = VKA_ENV("DM_VK_VIN_SKIP", 1);
+    g_vin_skip = VKA_ENV("DM_VK_VIN_SKIP", 1) && !g_adapt_vin_off;   // FC v28
     g_vattr_clear = VKA_ENV("DM_VK_VATTR_CLEAR", 1);
+    // FC v28: judge the dedup hit rates once, after 1800 submissions (~1800 frames of play; menus included, so the sample is conservative). Under 1% hits with
+    // at least 10000 attempts: off for the session. One log line names what went off and the rates it saw.
+    if (!g_adapt_done && ++g_adapt_subs >= 1800) { g_adapt_done = 1;
+        if (VKA_ENV("DM_VK_ADAPT_DEDUP", 1)) {
+            uint64_t dm = g_dm_hit + g_dm_miss, pd = g_pd_skip_all + g_pd_push_all, vn = g_vin_kept + g_vin_built, vb = g_vb_kept + g_vb_bound;
+            if (dm >= 10000 && g_dm_hit * 100 < dm) g_adapt_memo_off = 1;
+            if (pd >= 10000 && g_pd_skip_all * 100 < pd) g_adapt_push_off = 1;
+            if (vn >= 10000 && vb >= 10000 && g_vin_kept * 100 < vn && g_vb_kept * 100 < vb) g_adapt_vin_off = 1;
+            if (g_adapt_memo_off || g_adapt_push_off || g_adapt_vin_off) {
+                if (g_adapt_memo_off) g_drv_memo = g_drv_stamp = 0;
+                if (g_adapt_vin_off) g_vin_skip = 0;
+                VLOG("adaptive dedup (FC v28): after %llu submissions, hit rates driver-segments %.2f%% (%llu/%llu), push-skip %.2f%% (%llu/%llu), vertex-input-kept %.2f%%, vertex-buffers-kept %.2f%%; turned off for this session:%s%s%s (DM_VK_ADAPT_DEDUP=0 keeps them on; DM_VK_PUSH_DELTA stays on)",
+                     (unsigned long long)g_adapt_subs, dm ? 100.0 * (double)g_dm_hit / (double)dm : 0, (unsigned long long)g_dm_hit, (unsigned long long)dm,
+                     pd ? 100.0 * (double)g_pd_skip_all / (double)pd : 0, (unsigned long long)g_pd_skip_all, (unsigned long long)pd,
+                     vn ? 100.0 * (double)g_vin_kept / (double)vn : 0, vb ? 100.0 * (double)g_vb_kept / (double)vb : 0,
+                     g_adapt_memo_off ? " DM_VK_DRV_MEMO+DM_VK_DRV_STAMP" : "", g_adapt_push_off ? " DM_VK_PUSH_DEDUP" : "", g_adapt_vin_off ? " DM_VK_VIN_SKIP" : "");
+            }
+        }
+    }
     for (int i = 0; i < g_ndp[g_slot]; i++) vk.vkResetDescriptorPool(V.dev, g_dp[g_slot][i], 0);   // the slot's last submission is done (mtl_sub_begin waited for it)
     g_cur_dp[g_slot] = 0;
     vka_pso_save(0);
@@ -1385,8 +1412,8 @@ static struct { int valid; vka_span s; uint64_t k[3]; uint8_t b[DMSH_DRV_SIZE]; 
 static struct { int valid; vka_gmem_gen_t gen; vka_span s; } g_gm;   // PEANUTS: segment + sparse pair gen
 static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
 static struct { int valid, alpha; uint32_t ref; float rs0, v; vka_span s; } g_sm_rs;   // PEANUTS: the support buffer with the resolution scale in it (rs_support), kept as g_sm_ref is
-static int g_drv_memo = 1, g_drv_stamp = 1; static uint64_t g_dm_hit, g_dm_miss, g_dm_stamp;
-static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_sm_rs.valid = 0; /* PEANUTS: g_sm_rs */ g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
+static uint64_t g_dm_stamp;   // g_drv_memo / g_drv_stamp / g_dm_hit / g_dm_miss declared at vka_draw_sub_begin (FC v28)
+static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_sm_rs.valid = 0; /* PEANUTS: g_sm_rs */ g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1) && !g_adapt_memo_off; g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1) && !g_adapt_memo_off; }   // FC v28: memo+stamp go together (stamp alone off would force fill+memcmp every draw, which is worse)
 // What a graphics stage's segment is filled from (vka_bind.c vka_drv_fill), as stamps and values: c0 from the stage's storage buffers, the base instance and the sample
 // PEANUTS(upstream-candidate): count; c2 from the stage's raw texture, sampler and image handles; the push bank from the pushed constants. The same
 // key as the memo's: the same bytes, so the draw binds the memo's span without filling the segment and comparing it (DM_VK_DRV_STAMP, live from the next submission,
@@ -1976,7 +2003,7 @@ static void tex_masks(vka_shader *const sh[VKA_NSTAGE], uint64_t tu[5], uint64_t
 // are the same word for word skips its push (DM_VK_PUSH_DEDUP=0: every draw pushes). Pushed descriptors stay bound across draws and pipeline binds while the layout stays
 // the same (Vulkan's pipeline layout compatibility); a new command buffer or a set bound in their place forgets them (vka_dyn_invalidate, bind_sets)
 static struct { uint64_t *w; size_t n, cap; } g_pd[2];
-static uint64_t g_pd_skip, g_pd_push, g_pd_skip_all, g_pd_push_all, g_pd_delta_w, g_pd_delta_all;
+static uint64_t g_pd_skip, g_pd_push, g_pd_delta_w, g_pd_delta_all;   // g_pd_skip_all / g_pd_push_all declared at vka_draw_sub_begin (FC v28)
 // The replay statistics' line: driver segments bound again (DM_VK_DRV_MEMO) and pushes skipped (DM_VK_PUSH_DEDUP) since the last line
 void vka_drv_memo_stats(char *b, size_t n) {
     static uint64_t h0, m0, s0, p0;
@@ -1993,7 +2020,7 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     // PEANUTS begin: single-pass push descriptor dedup and delta comparison (upstream-candidate)
     int c = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
     size_t need = 2 + (size_t)g_w.n * 4;
-    int dedup = VKA_ENV("DM_VK_PUSH_DEDUP", 1);
+    int dedup = VKA_ENV("DM_VK_PUSH_DEDUP", 1) && !g_adapt_push_off;   // FC v28: the compare below stays (DM_VK_PUSH_DELTA needs it); only the skip decision is dropped
     int delta = VKA_ENV("DM_VK_PUSH_DELTA", V.driver_id == VK_DRIVER_ID_MESA_TURNIP || V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY);
     // Single-pass fast path when layout and descriptor count match the previous push: compare and update g_pd[c].w in place.
     if (g_pd[c].n == need && g_pd[c].w[0] == (uint64_t)layout && g_pd[c].w[1] == g_w.n) {
@@ -2436,7 +2463,7 @@ static void vin_bind(const vka_dstate *d) {
 // such record since (d->s_vfmt) keeps VI and the key's retyped inputs (VC). And vin_bind of an unchanged VI, with no vertex buffer record since (d->s_vbuf) and no segment
 // come or gone (vka_mem_gen: the address lookups), into a command buffer that holds what the last vin_bind bound (VB.valid, no pipeline bind since: vin_stale), sets and
 // binds nothing (every slot equal to the bound one, DM_VK_VB_FILTER), so it is not run (VBC). Any other vin_bind (an instanced run's) forgets VBC
-static uint64_t g_vin_kept, g_vin_built, g_vb_kept, g_vb_bound;
+// g_vin_kept / g_vin_built / g_vb_kept / g_vb_bound declared at vka_draw_sub_begin (FC v28)
 static struct { int valid; const vka_shader *vs; uint64_t s_vfmt; uint32_t vin_u, vin_s; } VC;
 static struct { int valid; uint32_t ser; uint64_t s_vbuf; vka_gmem_gen_t mg; } VBC;   // PEANUTS: segment + sparse pair gen
 static void vin_build_kept(const vka_dstate *d, const vka_shader *vs, vka_gkey *k) {
