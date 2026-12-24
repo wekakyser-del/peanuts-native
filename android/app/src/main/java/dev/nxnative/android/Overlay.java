@@ -98,6 +98,7 @@ final class Overlay {
     private float headroom = Float.NaN, batTemp = Float.NaN;
     private boolean charging;
     private long notedAt, tempLoggedAt;   // tempLoggedAt: last [fc-temp] log line (v27, once a minute while the game runs)
+    private boolean fcHeatHeld;   // v29: the thermal cap is holding FC 27 at 40 fps (the player's saved 45 is untouched)
     private final float[] rate = new float[6];
 
     // The memory, read every 2 s on a thread of its own (ActivityManager.getMemoryInfo is a call into the system server; the UI thread only formats what it last read)
@@ -203,7 +204,7 @@ final class Overlay {
     /** v27: one [fc-temp] line a minute into the game log (battery + SoC temperature, fps, thermal status/headroom), from the same sources the overlay
      *  displays (readBattery, SocTemp, Native.fps). Called from GameActivity's 500 ms tick only while the game runs resumed, so it stops in the
      *  background; the readings are the cheap sticky-broadcast / cached-zone ones, once a minute. */
-    void tempLog() {
+    void tempLog(String titleId) {
         long now = SystemClock.elapsedRealtime();
         if (tempLoggedAt != 0 && now - tempLoggedAt < 60000) return;
         tempLoggedAt = now;
@@ -211,6 +212,7 @@ final class Overlay {
         readBattery();
         readThermal();
         ticks = t;
+        fcHeatCap(titleId);
         boolean fresh = Native.fps(rate);
         int soc = dev.peanuts.overlay.SocTemp.celsius();
         Native.note(String.format(Locale.ROOT, "[fc-temp] battery=%sC soc=%sC fps=%s thermal=%d headroom=%s charging=%s",
@@ -220,6 +222,25 @@ final class Overlay {
                 thermal,
                 Float.isNaN(headroom) ? "?" : String.format(Locale.ROOT, "%.2f", headroom),
                 charging ? "yes" : "no"));
+    }
+
+    /** v29: thermal frame cap for FC 27 only. The player's saved cap is never written: when it is 45 and the battery reaches 42 C, the live cap
+     *  drops to 40 through Native.fpsCapSet (the same live call the in-game panel uses for this fps_target game; no restart), and returns to 45
+     *  once the battery is under 40.5 C (hysteresis, checked once a minute with the [fc-temp] line). A saved cap other than 45 is left alone; if
+     *  the player changes the cap while held, the hold simply ends and their pick stands. */
+    private void fcHeatCap(String titleId) {
+        if (!TouchControls.isFcMobileGame(titleId) || Prefs.limited(titleId) || Float.isNaN(batTemp)) return;
+        int saved = Prefs.fpsCap(ctx, titleId);
+        if (saved != 45) { fcHeatHeld = false; return; }
+        if (!fcHeatHeld && batTemp >= 42f) {
+            Native.fpsCapSet(40);
+            fcHeatHeld = true;
+            Native.note(String.format(Locale.ROOT, "[fc-heat] battery=%.1fC: frame cap 45 -> 40 until under 40.5C (saved cap stays 45)", batTemp));
+        } else if (fcHeatHeld && batTemp < 40.5f) {
+            Native.fpsCapSet(45);
+            fcHeatHeld = false;
+            Native.note(String.format(Locale.ROOT, "[fc-heat] battery=%.1fC: frame cap back to 45", batTemp));
+        }
     }
 
     /** The text for the top-right view, or null when no item there is on */
