@@ -67,9 +67,9 @@ final class TouchControls extends View {
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (chip, driven pass, lob) holds
     private static final int FC_RUN_MIN_MS = 300;   // the run's L hold is at least this long, even on a quick lift — the v12 RUN auto-released after 250 ms and the game never registered it (v17: the run is a LONG PRESS on THROUGH down, L held for the full finger-down duration, at least 300 ms — the user corrected that Trigger Run is a long press, not a tap)
     private static final int FC_FINESSE_LEAD_MS = 120;   // the finesse modifier ZR leads A by this long, so the game registers it before the shot (was 60: too short — the game still sampled A first when the real finger had already held it; v14 defers the SHOOT press entirely, so ZR genuinely leads now)
-    private static final int FC_POWER_BTN_HOLD_MS = 700;   // v29: back to 700 — the user's v23 (A first, L+R at 200 ms, A up at 700 ms) was the one script the game read as a REAL Power Shot, only too strong; 550 (v26, v27) read as a very strong normal shot, so accepting the Power Shot needs the long hold. The modifiers now let go 80 ms BEFORE A (FC_POWER_BTN_MOD_EARLY_MS) to soften the strength without shortening the hold that registers it
-    private static final int FC_POWER_BTN_LEAD_MS = 150;   // v27: L+R lead A by this long. A-first (v22-v26) made the game lock in a normal shot before the modifiers arrived: the user tested v26 and got a very strong shot, not a real Power Shot. Chip is ZL in his scheme, so L leading cannot read as chip
-    private static final int FC_POWER_BTN_MOD_EARLY_MS = 80;   // v29: L+R release this long before A goes up (at 620 ms of A's 700 ms hold)
+    private static final int FC_POWER_DEFAULT_MS = 350, FC_POWER_MIN_MS = 200, FC_POWER_MAX_MS = 500, FC_POWER_STEP_MS = 25;
+    private static final int FC_POWER_LEAD_MS = 100;
+    private static final String FC_POWER_HOLD_KEY = "fc_power_hold_ms@" + FC_TITLE_ID, FC_POWER_LR_KEY = "fc_power_lr@" + FC_TITLE_ID;
     private static final int FC_THROUGH_EARLY_COMMIT_MS = 160;   // v22: THROUGH's small-displacement hold commits at 160 ms (SHOOT keeps 90): a slow start of the down swipe (Trigger Run) can no longer commit X first — a committed X is a through pass that fires the moment the run takes the finger over
     private static final int FC_CORNER_MIN_MS = 250, FC_CORNER_MAX_MS = 1000;   // v26: min 250 (was 450) and a 1 s ceiling — the corner cross was too strong (v24's 450 ms minimum plus the finger's own hold)
     private static final int FC_CORNER_MIN_MS_OLD = 450;   // v24: the corner cross (THROUGH left / right) holds Y at least this long, even on a quick lift, so it never goes out weak by accident
@@ -385,6 +385,8 @@ final class TouchControls extends View {
         fcMobile = on;
         fcAttack = prefs().getBoolean("fc_attack@" + FC_TITLE_ID, true);
         fcOn = prefs().getBoolean("fc_on@" + FC_TITLE_ID, true);
+        fcPowerLegacy = prefs().getBoolean(FC_POWER_LR_KEY, false);
+        fcPowerHoldMs = Math.max(FC_POWER_MIN_MS, Math.min(FC_POWER_MAX_MS, prefs().getInt(FC_POWER_HOLD_KEY, FC_POWER_DEFAULT_MS)));
         fcResetGestures();
         if (getWidth() > 0 && getHeight() > 0) relayout();
         Native.note("on-screen controls: FC Mobile buttons " + (on ? "on (FC 27)" : "off"));
@@ -500,6 +502,8 @@ final class TouchControls extends View {
         float y0 = Math.max(0, h - 380 * d), bh = h - y0;
         float bar = picX * w;   // the width of each letterbox bar
         float rStick = 72 * d, rRight = 54 * d, rPad = 50 * d, rFace = 25 * d, rSh = 25 * d, rSmall = 17 * d, rClick = 17 * d, off = 1.65f * rFace;   // the stick base is bigger (72, was 60) so the transparent knob has room to move freely in all directions
+        // Replacing the host layout releases all fingers. Cancel pending POWER steps before their control indices change.
+        fcPowerBtnStop();
         n = 0;
         fcQuickL = fcQuickR = -1;   // the quick buttons are only in the layout while shown (layoutFc below)
         Arrays.fill(fcRole, FC_NONE); Arrays.fill(fcHidden, false);
@@ -617,7 +621,7 @@ final class TouchControls extends View {
             fcStyle(low, FC_C_BLUE, "\u2191");                      // SWITCH: pass up (B), for when the player has the ball — chevron up only (the flick has none)
             fcStyle(big, FC_C_GREEN, "\u2190");                     // RUN: standing tackle left or right (v15.1: either horizontal swipe tackles)
         }
-        if (fcAttack) {   // v21 POWER (attack only): a power shot on its own button — L+R+A while held (hold to charge, lift to fire). On the right edge under SHOOT, clear of THROUGH and SPRINT; draggable / resizable in the editor (role FC_POWER).
+        if (fcAttack) {   // One tap on POWER runs a complete shot, independent of the finger's hold time.
             float rPow = 0.0585f * h * fcScale;
             int pow = add(BUTTON, A, 0, SHAPE_ROUND, ax, ay + rShoot + 1.3f * rPow, rPow, "POWER");
             fcPlace(pow, FC_POWER, w, h, u);
@@ -680,7 +684,10 @@ final class TouchControls extends View {
         fcLp = add(BUTTON, L, 0, SHAPE_ROUND, hx - 0.8f * w, -0.5f * h, hr, "");   // physical L, power shot only: ZL+R+A reads as chip in the user's scheme (2026-12-17), L+R+A was the working power combo
         fcZr = add(BUTTON, ZR, 0, SHAPE_ROUND, hx - 0.6f * w, -0.5f * h, hr, "");   // v17: the ZR helper — the finesse modifier in the user's custom settings (the finesse sequence presses ZR, not R)
         fcRs = add(STICK, 0, 1, SHAPE_ROUND, hx - 0.5f * w, -0.5f * h, hr, "");
-        for (int k : new int[] {fcR, fcL, fcLp, fcX, fcY, fcB, fcZr, fcZl, fcRs}) if (k >= 0) fcHidden[k] = true;
+        // One host update for both modifiers. The custom layout maps Trigger Run and Finesse to ZL and ZR.
+        // Use a separate control so other gestures cannot take either modifier away mid-shot.
+        fcPowerBtnMods = fcAttack ? add(BUTTON, fcPowerLegacy ? (L | R) : (ZL | ZR), 0, SHAPE_ROUND, hx - 0.9f * w, -0.5f * h, hr, "") : -1;
+        for (int k : new int[] {fcPowerBtnMods, fcR, fcL, fcLp, fcX, fcY, fcB, fcZr, fcZl, fcRs}) if (k >= 0) fcHidden[k] = true;
     }
 
     /** An FC action button's look: its ring colour and its swipe directions, drawn as small chevrons outside the ring (they belong to the action, so they flip with the set) */
@@ -1304,53 +1311,62 @@ final class TouchControls extends View {
         fcPowerArmed = true;
         fcInvalidateCtl(fcShoot);   // the button glows — only SHOOT's rect (heat)
     }
-    /** Ends the power-shot state: the timer stops, L+R let go now, the slot clears. The real pointer's own UP is the caller's job.
-     *  Used by a swipe and by a reset (the power shot is cancelled there, so L+R go at once). The armed lift does NOT use this — it uses fcPowerFirePending, which lets A go up first. */
-    // v25 POWER button: one scripted power shot per tap (clearer than hold-to-charge). Stages on dedicated synthetic pointers (A, L, R), run by their own
-    // timers — NOT by fcPlay, whose fcSeq lets a newer gesture cancel a sequence and leave a button stuck down.
-    private int fcPbSyn = -1, fcPbStage = 0, fcPbCtl = -1;
-    private final Runnable fcPbStep = new Runnable() {
-        @Override public void run() { fcPowerBtnNext(); }
+    // The dedicated POWER button owns its two pointers until the shot finishes or the overlay resets.
+    private boolean fcPowerLegacy;
+    private int fcPowerHoldMs = FC_POWER_DEFAULT_MS;
+    private int fcPowerBtnMods = -1, fcPbSyn = -1, fcPbCtl = -1;
+    private boolean fcPbModsDown, fcPbShotDown;
+    private final Runnable fcPbFinish = this::fcPowerBtnStop;
+    private final Runnable fcPbShoot = () -> {
+        if (!fcPbShotDown) return;
+        fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPbSyn, fcPbCtl, 0, 0);
+        fcPbShotDown = false;
+        postDelayed(fcPbFinish, FC_POWER_RELEASE_MS);
+        poll();
     };
+    private final Runnable fcPbAddMods = () -> {
+        if (fcPbSyn < 0) return;
+        fcSendSyn(MotionEvent.ACTION_DOWN, 101 + fcPbSyn, fcPowerBtnMods, 0, 0);
+        fcPbModsDown = true;
+        poll();
+    };
+    private final Runnable fcPbCharge = () -> {
+        if (fcPbSyn < 0) return;
+        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + fcPbSyn, fcPbCtl, 0, 0);
+        fcPbShotDown = true;
+        postDelayed(fcPbShoot, fcPowerHoldMs);
+        poll();
+    };
+
     private void fcPowerBtnGo(int ctl) {
-        if (fcPbSyn >= 0 || fcLp < 0 || fcR < 0 || ctl < 0) return;
-        int base = fcSynAlloc(3);
-        if (base < 0) return;
-        fcPbSyn = base; fcPbCtl = ctl; fcPbStage = 1;
-        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 2, fcR, 0, 0);   // v27: modifiers first (R, then physical L), A after the lead
-        fcSendSyn(MotionEvent.ACTION_DOWN, 100 + base + 1, fcLp, 0, 0);
-        poll();
-        postDelayed(fcPbStep, FC_POWER_BTN_LEAD_MS);
-    }
-    private void fcPowerBtnNext() {
+        if (fcPbSyn >= 0 || fcPowerBtnMods < 0 || ctl < 0) return;
+        fcPbSyn = fcSynAlloc(2);
         if (fcPbSyn < 0) return;
-        int b = 100 + fcPbSyn;
-        if (fcPbStage == 1) {   // A joins with L+R already held: the game reads L+R+A from the start, a real Power Shot
-            fcSendSyn(MotionEvent.ACTION_DOWN, b, fcPbCtl, 0, 0);
-            fcPbStage = 2; poll();
-            postDelayed(fcPbStep, FC_POWER_BTN_HOLD_MS - FC_POWER_BTN_MOD_EARLY_MS);
-        } else if (fcPbStage == 2) {   // v29: L+R let go 80 ms BEFORE A (620 ms into the 700 ms hold) to soften the strength
-            fcSendSyn(MotionEvent.ACTION_UP, b + 1, fcLp, 0, 0);
-            fcSendSyn(MotionEvent.ACTION_UP, b + 2, fcR, 0, 0);
-            fcPbStage = 3; poll();
-            postDelayed(fcPbStep, FC_POWER_BTN_MOD_EARLY_MS);
-        } else if (fcPbStage == 3) {   // A up at 700 ms: the shot fires
-            fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);
-            fcPbStage = 4; poll();
-            fcPowerBtnStop();
-        } else fcPowerBtnStop();
+        fcPbCtl = ctl;
+        if (fcPowerLegacy) {   // v23 order: A first, then physical L+R.
+            fcPbCharge.run();
+            postDelayed(fcPbAddMods, FC_POWER_LEAD_MS);
+        } else {
+            fcPbAddMods.run();
+            postDelayed(fcPbCharge, FC_POWER_LEAD_MS);
+        }
     }
-    /** Lets go of whatever the POWER script still holds (the end of the script, or a reset) */
+
     private void fcPowerBtnStop() {
-        removeCallbacks(fcPbStep);
         if (fcPbSyn < 0) return;
-        int b = 100 + fcPbSyn;
-        if (fcPbStage == 2 || fcPbStage == 3) fcSendSyn(MotionEvent.ACTION_UP, b, fcPbCtl, 0, 0);   // v29 stages: 1 = L+R held, 2 = A held too, 3 = L+R already up, A still held, 4 = A already up
-        if (fcPbStage == 1 || fcPbStage == 2) fcSendSyn(MotionEvent.ACTION_UP, b + 1, fcLp, 0, 0);
-        if (fcPbStage == 1 || fcPbStage == 2) fcSendSyn(MotionEvent.ACTION_UP, b + 2, fcR, 0, 0);
-        fcSynFree(fcPbSyn, 3); fcPbSyn = -1; fcPbStage = 0;
+        removeCallbacks(fcPbAddMods);
+        removeCallbacks(fcPbCharge);
+        removeCallbacks(fcPbShoot);
+        removeCallbacks(fcPbFinish);
+        if (fcPbShotDown) fcSendSyn(MotionEvent.ACTION_UP, 100 + fcPbSyn, fcPbCtl, 0, 0);
+        if (fcPbModsDown) fcSendSyn(MotionEvent.ACTION_UP, 101 + fcPbSyn, fcPowerBtnMods, 0, 0);
+        fcSynFree(fcPbSyn, 2);
+        fcPbSyn = fcPbCtl = -1;
+        fcPbModsDown = fcPbShotDown = false;
         poll();
     }
+
+    /** Cancels the long press on SHOOT. The caller releases the real pointer. */
     private void fcPowerStop() {
         removeCallbacks(fcPowerTick);
         if (fcPowerSyn >= 0) {
@@ -2149,9 +2165,40 @@ final class TouchControls extends View {
         lb.setOnCheckedChangeListener((b, v) -> prefs().edit().putBoolean("log", v).commit());
         android.widget.Button reset = new android.widget.Button(ctx);
         reset.setText("Reset the controls");
-        reset.setOnClickListener(v -> { os.setProgress(50); ss.setProgress(40); if (fcMobile) { fs.setProgress(30); fb.setChecked(true); } hb.setChecked(true); });   // 60 % opacity, 100 % size, the tick on
+        Runnable resetCommon = () -> { os.setProgress(50); ss.setProgress(40); hb.setChecked(true); };
         box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss);
-        if (fcMobile) { box.addView(fl); box.addView(fs); box.addView(fb); }   // FC 27 only: the new buttons' own size and on/off
+        if (fcMobile) {
+            box.addView(fl); box.addView(fs); box.addView(fb);
+            TextView powerLabel = new TextView(ctx);
+            SeekBar power = new SeekBar(ctx);
+            power.setMax((FC_POWER_MAX_MS - FC_POWER_MIN_MS) / FC_POWER_STEP_MS);
+            power.setProgress((fcPowerHoldMs - FC_POWER_MIN_MS) / FC_POWER_STEP_MS);
+            power.setKeyProgressIncrement(1);
+            CheckBox legacy = new CheckBox(ctx);
+            legacy.setText("POWER: use L + R instead of ZL + ZR");
+            legacy.setChecked(fcPowerLegacy);
+            legacy.setOnCheckedChangeListener((b, checked) -> {
+                fcPowerLegacy = checked;
+                prefs().edit().putBoolean(FC_POWER_LR_KEY, checked).apply();
+                relayout();
+            });
+            powerLabel.setText("POWER charge " + fcPowerHoldMs + " ms");
+            power.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                    fcPowerHoldMs = FC_POWER_MIN_MS + value * FC_POWER_STEP_MS;
+                    powerLabel.setText("POWER charge " + fcPowerHoldMs + " ms");
+                    prefs().edit().putInt(FC_POWER_HOLD_KEY, fcPowerHoldMs).apply();
+                }
+                @Override public void onStartTrackingTouch(SeekBar bar) {}
+                @Override public void onStopTrackingTouch(SeekBar bar) {}
+            });
+            box.addView(powerLabel); box.addView(power); box.addView(legacy);
+            reset.setOnClickListener(v -> {
+                resetCommon.run();
+                fs.setProgress(30); fb.setChecked(true); legacy.setChecked(false);
+                power.setProgress((FC_POWER_DEFAULT_MS - FC_POWER_MIN_MS) / FC_POWER_STEP_MS);
+            });
+        } else reset.setOnClickListener(v -> resetCommon.run());
         box.addView(hb); box.addView(lb); box.addView(tb); box.addView(reset);
         android.widget.Button ed = new android.widget.Button(ctx);   // the layout editor (runs onEditStart); the picture's position is in the panel's Picture rows (positionRows)
         ed.setText("Edit the controls layout…");
