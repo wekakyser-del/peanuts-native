@@ -201,7 +201,7 @@ final class GameSettings {
         if (TouchControls.isFcMobileGame(id)) {
             picture.add(new Ui.Setting(a, "🌡️", "Sustained performance", null)
                     .toggle(a, Prefs.fcSustained(a, id), (b, on) -> { Prefs.fcSustained(a, id, on); again.run(); })
-                    .says("Up to 0.75x resolution and temporary frame caps when hot. Applies at next start.",
+                    .says("Up to 0.75x. Auto 30 fps in menus, selected cap in matches when cool. Tap the FPS button to switch. Hold for Auto. Applies at next start.",
                             "Saved resolution and original 45 fps heat protection. Applies at next start."));
         }
         { Ui.Setting rs = ResScale.row(a, g, again); if (rs != null) picture.add(rs); }   // PEANUTS: Resolution scale (the host's DM_RES_SCALE)

@@ -133,7 +133,7 @@ static void warm_frame(uint64_t f) {
 __attribute__((visibility("default"))) int nxhost_warm_status(void) { return atomic_load_explicit(&g_warm_n, memory_order_acquire); }
 // PEANUTS end
 void mtl_set_frame(uint64_t f) {
-    g_frame = f; vka_ctl_frame(f);
+    __atomic_store_n(&g_frame, f, __ATOMIC_RELAXED); vka_ctl_frame(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);
     warm_frame(f);   // PEANUTS
@@ -161,7 +161,7 @@ void mtl_set_frame(uint64_t f) {
         f0 = f; d0 = g_stat_draws; rp0 = vka_n_rp; b0 = vka_n_bar; sb0 = vka_n_sbar; ub0 = g_n_ub; s0 = g_n_sub; r0 = g_rec_ns; o0 = g_stat_ops; pc0 = g_n_pclear; ch0 = g_n_chunks;   // PEANUTS: sb0
     }
 }
-uint64_t vka_frame(void) { return g_frame; }
+uint64_t vka_frame(void) { return __atomic_load_n(&g_frame, __ATOMIC_RELAXED); }
 void vka_exec_counts(uint64_t *ops, uint64_t *subs, uint64_t *rec_ns) { *ops = g_stat_ops; *subs = g_n_sub; *rec_ns = g_rec_ns; }
 void mtl_stats(uint64_t *passes, uint64_t *draws) { if (passes) *passes = g_stat_ops; if (draws) *draws = g_stat_draws; }
 void mtl_prepare(void) { vka_init(); }

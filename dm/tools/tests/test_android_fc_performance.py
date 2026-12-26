@@ -16,6 +16,6 @@ class FcPerformanceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             stub = Path(d) / 'BuildConfig.java'
             stub.write_text('package dev.nxnative.android; public final class BuildConfig { public static final String NX_PROFILES = ""; }')
-            sources = [JAVA / name for name in ('Profile.java', 'FrameRateCaps.java', 'FcPerformance.java')]
+            sources = [JAVA / name for name in ('Profile.java', 'FrameRateCaps.java', 'FcScene.java', 'FcPerformance.java')]
             subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-d', d, *sources, stub, TEST], check=True)
             subprocess.run(['java', '-ea', '-cp', d, 'dev.nxnative.android.FcPerformanceJvmTest'], check=True)

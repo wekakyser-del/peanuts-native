@@ -7,7 +7,7 @@ public final class FcPerformanceJvmTest {
     private int live = 60, saved = 60;
 
     private void tick(float battery, int status, float headroom, float fps, int expected) {
-        int change = policy.sample(time += 5000, true, saved, live + " 63 60 0 0", battery, status, headroom, fps);
+        int change = policy.sample(time += 5000, true, saved, live + " 63 60 0 0", battery, status, headroom, fps, NONE, NONE, false);
         if (change != 0) live = change;
         if (live != expected || policy.selection(live) != saved) throw new AssertionError(time + " ms: " + live + " vs " + expected);
     }
@@ -52,20 +52,76 @@ public final class FcPerformanceJvmTest {
         cool(45);
     }
 
+    private static void scenes() {
+        FcScene s = new FcScene();
+        long[] w = new long[4];
+        long now = 0;
+        s.observe(now, w);
+        assert s.menu();
+        for (int i = 0; i < 2; i++) {
+            w[0] += 15; w[1] += 315; w[2] += 3300; w[3] += 1110;
+            s.observe(now += 500, w);
+            assert s.menu() == (i == 0);
+        }
+        for (int i = 0; i < 6; i++) {
+            w[0] += 30; w[1] += 30; w[2] += 90; w[3] += 1380;
+            s.observe(now += 500, w);
+            assert s.menu() == (i == 5);
+        }
+        // A busy transition in squad management can dispatch more than a match.
+        for (int i = 0; i < 4; i++) {
+            w[0] += 15; w[1] += 1500; w[2] += 300; w[3] += 4500;
+            s.observe(now += 500, w);
+            assert s.menu();
+        }
+        s.toggle();
+        assert !s.menu() && !s.automatic();
+        s.toggle();
+        assert s.menu() && !s.automatic();
+        for (int i = 0; i < 10; i++) { w[0] += 15; s.observe(now += 500, w); }
+        assert s.menu();
+        s.auto();
+        assert s.automatic() && !s.menu(); // missing counters fail open
+    }
+
+    private static void limits() {
+        FcPerformance p = new FcPerformance();
+        assert p.sample(0, true, 60, "60 63 60", 37, 0, NONE, 60, .65f, 10, true) == 30;
+        assert p.selection(30) == 60;
+        assert p.sample(5000, true, 60, "30 63 60", 37, 0, NONE, 30, .65f, 10, false) == 60;
+        assert p.sample(10000, true, 60, "60 63 60", 42, 0, NONE, 60, .4f, 10, true) == 30;
+        assert p.sample(10500, true, 60, "30 63 60", 42, 0, NONE, 30, .4f, 10, false) == 40;
+        assert p.sample(11000, true, 60, "40 63 60", 42, 0, NONE, 40, .4f, 10, true) == 30;
+        assert p.sample(11500, true, 60, "30 63 60", 41.4f, 0, NONE, 30, .4f, 10, false) == 40;
+        for (int i = 0; i < 12; i++) assert p.sample(12000 + 5000 * i, true, 60, "40 63 60", 41.3f, 0, NONE, 40, .4f, 14, false) == 0;
+        assert p.sample(72000, true, 60, "40 63 60", 41.3f, 0, NONE, 40, .4f, 14, false) == 45;
+        for (int i = 0; i < 12; i++) assert p.sample(77000 + 5000 * i, true, 60, "45 63 60", 40, 0, NONE, 45, .37f, 11, false) == 0;
+        assert p.sample(137000, true, 60, "45 63 60", 44, 0, NONE, 45, .37f, 12, false) == 30;
+        assert p.sample(138000, true, 60, "30 63 60", 44, 0, NONE, 30, .37f, 12, false) == 0;
+        assert p.sample(139000, true, 30, "30 63 60", 38, 0, NONE, 30, .65f, 10, false) == 0;
+        assert p.selection(30) == 30;
+        assert p.sample(140000, true, 60, "60 32 60", 37, 0, NONE, 60, .65f, 10, true) == 0;
+        assert p.sample(145000, true, 60, "45 63 60", 37, 0, NONE, 45, .65f, 10, true) == 0;
+        for (int i = 0; i < 3; i++)
+            assert p.sample(150000 + 5000 * i, true, 60, "60 63 60", 39.7f, 0, NONE, 55, .37f, 13, false) == (i == 2 ? 45 : 0);
+    }
+
     public static void main(String[] args) {
+        scenes();
+        limits();
         new FcPerformanceJvmTest().run();
         assert FcPerformance.scale(4, true) == 3 && FcPerformance.scale(2, true) == 2 && FcPerformance.scale(6, false) == 6;
         FcPerformance statusOnly = new FcPerformance();
-        assert statusOnly.sample(0, true, 40, "40 63 40", NONE, 3, NONE, 40) == 30;
-        for (int i = 1; i < 10; i++) assert statusOnly.sample(i * 5000, true, 40, "30 63 30", NONE, 0, NONE, 30) == 0;
-        assert statusOnly.sample(50000, true, 40, "30 63 30", NONE, 0, NONE, 30) == 40;
+        assert statusOnly.sample(0, true, 40, "40 63 40", NONE, 3, NONE, 40, NONE, NONE, false) == 30;
+        for (int i = 1; i < 10; i++) assert statusOnly.sample(i * 5000, true, 40, "30 63 30", NONE, 0, NONE, 30, NONE, NONE, false) == 0;
+        assert statusOnly.sample(50000, true, 40, "30 63 30", NONE, 0, NONE, 30, NONE, NONE, false) == 40;
         FcPerformance p = new FcPerformance();
         for (String status : new String[]{"", "bad cap data", "60 0 0", "60 32 60", "60 63 60 30 0", "60 63 60 0 1", "45 63 60", "0 63 60"})
-            assert p.sample(0, true, 60, status, 45, 3, 1, 40) == 0;
+            assert p.sample(0, true, 60, status, 45, 3, 1, 40, NONE, NONE, false) == 0;
         for (int cap : new int[]{-1, 0, 15, 20, 30})
-            assert p.sample(0, true, cap, cap + " 63 30", 45, 3, 1, 30) == 0;
-        assert p.sample(0, false, 60, "60 63 60", 44, 3, 1, 60) == 0;
-        assert p.sample(0, false, 45, "45 63 45", 42, 0, NONE, 45) == 40;
-        assert p.sample(5000, false, 45, "40 63 40", 40, 0, NONE, 40) == 45;
+            assert p.sample(0, true, cap, cap + " 63 30", 45, 3, 1, 30, NONE, NONE, false) == 0;
+        assert p.sample(0, false, 60, "60 63 60", 44, 3, 1, 60, NONE, NONE, false) == 0;
+        assert p.sample(0, false, 45, "45 63 45", 42, 0, NONE, 45, NONE, NONE, false) == 40;
+        assert p.sample(5000, false, 45, "40 63 40", 40, 0, NONE, 40, NONE, NONE, false) == 45;
     }
 }

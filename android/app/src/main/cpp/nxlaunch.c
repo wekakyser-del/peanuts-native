@@ -67,6 +67,7 @@ void peanuts_ovl_block(int slot, void *px, int w, int h, int stride);   // PEANU
 #pragma weak nxhost_framegen_enabled   // PEANUTS: requested state for the running display policy
 #pragma weak nxhost_picture_place
 #pragma weak nxhost_fps_cap_set
+#pragma weak nxhost_fc_work
 #pragma weak nxhost_fps_cap_status
 #pragma weak nxhost_input_device_player
 #pragma weak nxhost_input_device_first
@@ -581,6 +582,64 @@ static long cpu_max_khz(int c) {
     FILE *f = fopen(path, "r"); long v = 0; if (f) { if (fscanf(f, "%ld", &v) != 1) v = 0; fclose(f); }
     return v;
 }
+// FC only, called on the activity thread. Share the performance clusters between
+// replay and encoder under pressure. Do not constrain the game's other threads,
+// widen the OS mask, or undo a subsequent placement by Android or Use fast cores.
+static int fc_place(int tids[2], int enable) {
+    static cpu_set_t pool, before[2], placed[2];
+    static int ready, owner[2];
+    if (enable && !ready) {
+        long khz[CPU_SETSIZE], top = 0;
+        int n = (int)sysconf(_SC_NPROCESSORS_CONF);
+        if (n > CPU_SETSIZE) n = CPU_SETSIZE;
+        for (int i = 0; i < n; ++i) { khz[i] = cpu_max_khz(i); if (khz[i] > top) top = khz[i]; }
+        CPU_ZERO(&pool);
+        for (int i = 0; top > 0 && i < n; ++i) if (khz[i] * 4 >= top * 3) CPU_SET(i, &pool);
+        ready = 1;
+    }
+    int active = 0;
+    for (int i = 0; i < 2; ++i) {
+        int tid = tids[i];
+        if (owner[i] != tid) owner[i] = 0;
+        if (tid <= 0 || (!owner[i] && !enable)) continue;
+        // The recorder can be the submitting game thread in inline mode.
+        // Only adjust the dedicated workers, and check for reused thread IDs.
+        char name[32], path[80];
+        snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
+        FILE *file = fopen(path, "r");
+        if (!file) continue;
+        int worker = fgets(name, sizeof name, file) && !strcmp(name, i ? "vk-enc\n" : "vk-replay\n");
+        fclose(file);
+        if (!worker) { owner[i] = 0; continue; }
+        cpu_set_t current;
+        if (sched_getaffinity(tid, sizeof current, &current)) continue;
+        if (owner[i] && !CPU_EQUAL(&current, &placed[i])) owner[i] = 0;
+        if (!enable && owner[i]) {
+            if (!sched_setaffinity(tid, sizeof current, &before[i])) owner[i] = 0;
+        } else if (enable && !owner[i]) {
+            cpu_set_t allowed;
+            CPU_ZERO(&allowed);
+            for (int k = 0; k < CPU_SETSIZE; ++k)
+                if (CPU_ISSET(k, &pool) && CPU_ISSET(k, &current)) CPU_SET(k, &allowed);
+            if (CPU_COUNT(&allowed) >= 2 && !CPU_EQUAL(&allowed, &current)
+                    && !sched_setaffinity(tid, sizeof allowed, &allowed)) {
+                before[i] = current; placed[i] = allowed; owner[i] = tid;
+            }
+        }
+        if (owner[i]) active++;
+    }
+    return active;
+}
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_fcWork(JNIEnv *env, jclass cls, jlongArray out, jboolean menu, jboolean place) {
+    (void)cls;
+    if (!nxhost_fc_work || !out || (*env)->GetArrayLength(env, out) < 4) return -1;
+    int64_t counts[4]; int tids[2];
+    nxhost_fc_work(counts, tids, menu);
+    jlong snapshot[4] = {counts[0], counts[1], counts[2], counts[3]};
+    (*env)->SetLongArrayRegion(env, out, 0, 4, snapshot);
+    return fc_place(tids, place);
+}
+
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, jclass cls, jboolean separateMain) {   // PEANUTS
     (void)env; (void)cls;
     static cpu_set_t fast, mid; static int ready;

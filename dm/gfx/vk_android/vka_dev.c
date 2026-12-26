@@ -1195,6 +1195,7 @@ void vka_floor_span(uint64_t frame, uint64_t ns) {           // the completion t
 uint64_t vka_floor_span_of(uint64_t frame) { unsigned k = frame % FSPAN; return atomic_load(&g_fspan_f[k]) == frame ? atomic_load(&g_fspan[k]) : 0; }   // 0 = not in (vka_perf.c DM_VK_ADPF_SPAN)
 static int cmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 static int g_kg_host;   // KGSL host DCVS: only "highest" (1) or default governor (0)   // PEANUTS: #506
+_Atomic int vka_fc_menu;   // the FC launcher sets this only while running a 30 fps menu
 static int floor_auto(int top, uint64_t f) {
     static int cur = -1; static uint64_t last_f, changed_f;
     if (cur < 0 || cur > top) cur = top;
@@ -1215,6 +1216,13 @@ static int floor_auto(int top, uint64_t f) {
     // 840 a floor of 75 instead of 100 added 5-15 ms to the level's span at once, and on host-DCVS the KGSL idle hysteresis + 30-frame window can take ~100-150 frames
     // to reflect a failed drop.
     static uint64_t hold_until, backoff = 300, lowered_f;
+    // A failed drop in a match can otherwise keep the highest clock requested
+    // for up to 4,800 frames in a light menu. Re-test after two seconds there.
+    // Leave the normal over-budget boost and the player's clock ceiling intact.
+    if (host_bin && atomic_load_explicit(&vka_fc_menu, memory_order_relaxed) && per >= 33.0) {
+        if (hold_until > f + 60) hold_until = f + 60;
+        if (backoff > 300) backoff = 300;
+    }
     int step = host_bin ? top : 25;   // PEANUTS: #506
     // PEANUTS: on "highest only" kernels the raise waits until the frames run over the period (DM_VK_GPU_FLOOR_OVER, ms, default 0.5): at the governor's own
     // clock a frame's span sits just under the period (Super Mario Bros. Wonder's map on the Thor: 9 ms at 680 MHz, 15.8 ms at 550, 59.3 fps either way), so the

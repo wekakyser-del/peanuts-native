@@ -61,6 +61,25 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private TextView overlay;
     private TextView tag, fps;   // the build tag (top left) and the frame rate with the other items (top right, Overlay) as views over the game, shown only while the host's present does not draw them (fpsTick)
     private Overlay stats;
+    private TextView fcMode;
+
+    private void switchFcMode(boolean automatic) {
+        if (!started || stopped || paused || !resumedNow) return;
+        stats.fcSwitch(automatic);
+        refreshFcMode(Native.fpsCapStatus());
+    }
+
+    private void refreshFcMode(String status) {
+        stats.tempLog(titleId(), status, topResumed && !pinnedAway);
+        if (fcMode == null) return;
+        String label = stats.fcLabel();
+        if (!label.contentEquals(fcMode.getText())) {
+            fcMode.setText(label);
+            fcMode.setTextColor(label.startsWith("AUTO") ? 0xFFAAF5CB : 0xFFFFDB92);
+            fcMode.setContentDescription(label + " fps. Tap to switch menu or match. Hold for automatic.");
+        }
+        fcMode.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
+    }
     int selectedCap(int live) { return stats == null ? live : stats.selectedCap(live); }
     private final dev.peanuts.display.RunningDisplayMode runningDisplayMode = new dev.peanuts.display.RunningDisplayMode();   // PEANUTS: running-cap platform mitigation
     private Overlay.Block tagBlock, fpsBlock;   // the build tag and the items as pixels for the host's present (fpsTick)
@@ -149,6 +168,19 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         tagBlock = new Overlay.Block(0, tagPic);
         fpsBlock = new Overlay.Block(1, overlayText(Gravity.TOP | Gravity.END, 0.85f));
         stats = new Overlay(this);
+        if (Prefs.fcSustained(this, id)) {
+            float density = getResources().getDisplayMetrics().density;
+            fcMode = overlayText(Gravity.CENTER, .86f);
+            fcMode.setTypeface(Typeface.DEFAULT_BOLD);
+            fcMode.setTextSize(10);
+            fcMode.setVisibility(View.GONE);
+            fcMode.setOnClickListener(v -> switchFcMode(false));
+            fcMode.setOnLongClickListener(v -> { switchFcMode(true); return true; });
+            FrameLayout.LayoutParams button = new FrameLayout.LayoutParams(Math.round(62 * density), Math.round(34 * density), Gravity.TOP | Gravity.END);
+            button.rightMargin = Math.round(69 * density);
+            button.topMargin = Math.round(4 * density);
+            root.addView(fcMode, button);
+        }
         panel = new SidePanel(this, new SidePanel.Rows() {
             @Override public void controls(LinearLayout box) { controls.controlRows(GameActivity.this, box); }
             @Override public void position(LinearLayout box) { controls.positionRows(GameActivity.this, box); }
@@ -254,6 +286,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         fpsBlock.inset(0, b[1], b[0]);
         margins(tag, a[0], a[1], 0);
         margins(fps, 0, b[1], b[0]);
+        if (fcMode != null) {
+            float density = getResources().getDisplayMetrics().density;
+            margins(fcMode, 0, b[1] + Math.round(4 * density), b[0] + Math.round(69 * density));
+        }
         int[] c = OverlayInset.topLeft(bl == null ? 0 : bl.getRadius(), cl, 0);   // the log block, bottom left: sideways by the corner, up by the same as a top one down
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
         if (lp.leftMargin != c[0] || lp.bottomMargin != c[1]) { lp.leftMargin = c[0]; lp.bottomMargin = c[1]; overlay.requestLayout(); }
@@ -489,10 +525,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private void fpsTick() {
         dev.peanuts.launch.PlayTime.tick(this, titleId(), started && resumedNow && !stopped && !paused && prewarmCover == null);   // PEANUTS: total play time (only while the game runs, not behind "Preparing shaders")
         // PEANUTS: Stable 30 uses a window-local 60 Hz mode; requested FG and the running cap are authoritative.
-        if (started && resumedNow && !stopped && !paused) runningDisplayMode.update(this, Native.fpsCapStatus(), Native.frameGenEnabled(), Lsfg.target(this), Lsfg.multiplier(this));
+        String status = started && resumedNow && !stopped && !paused ? Native.fpsCapStatus() : null;
+        if (status != null) runningDisplayMode.update(this, status, Native.frameGenEnabled(), Lsfg.target(this), Lsfg.multiplier(this));
         else runningDisplayMode.clear(this);
         if (stopped || paused) { ui.postDelayed(this::fpsTick, 2000); return; }   // nothing to show: no readings (thermal, battery, the host's counters) while suspended
-        if (started && resumedNow) stats.tempLog(titleId());   // Thermal control also runs with the overlay hidden.
+        if (status != null) refreshFcMode(status);   // Thermal control also runs with the overlay hidden.
         if (started && resumedNow) presentationDeadlineUpdate();   // PEANUTS: reuse the active 500 ms tick, after the mode request
         boolean on = overlayOn() && !dev.peanuts.ui.GameScreen.hidesOverlay(this);   // PEANUTS: && !GameScreen.hidesOverlay (the second screen's stats page is up)
         CharSequence t = on ? stats.tick() : null, g = on && dev.peanuts.overlay.Hud.tagOn(this) ? tag.getText() : null;   // PEANUTS: Hud.tagOn (off by default under the pill)
@@ -1766,6 +1803,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     void pause() {
         if (!started || paused) return;
         paused = true;
+        stats.fcSuspend();
         Native.lifecycle(4);
         Native.motionStop();
         if (padMotion != null) padMotion.pause();
@@ -1857,6 +1895,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onPause() {
         runningDisplayMode.clear(this);   // PEANUTS: a background activity keeps no display request
         resumedNow = false;
+        if (stats != null) stats.fcSuspend();
         rotationWatch.pause();   // PEANUTS: #811
         if (started) { Native.motionStop(); if (padMotion != null) padMotion.pause(); Native.lifecycle(0); }
         super.onPause();

@@ -12,6 +12,7 @@
 // Single producer (the replay thread), single consumer (the encoder thread); the consumer spins for a short while when the ring runs empty and then sleeps on a futex.
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vk_android.h"
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -534,6 +535,24 @@ int vka_enc_call(void (*fn)(const void *), const void *arg, size_t n) {
 }
 // The replay thread goes on in another command buffer (a part of the submission, vka_exec.c chunk) whose reset and begin it queued with vka_enc_call
 void vka_enc_switch(VkCommandBuffer cb) { atomic_store(&g_ecb, cb); flush_pub(); }   // (the part's submit handed over at once)
+// Snapshot the same counters as vka_enc_pace, without resetting the log window,
+// queuing a GPU command, or copying back any pixels. Called twice a second in FC.
+void nxhost_fc_work(int64_t counts[4], int tids[2], int menu) {
+    extern _Atomic int vka_fc_menu;
+    uint64_t vka_frame(void);
+    int vka_rec_tid(void);
+    atomic_store_explicit(&vka_fc_menu, menu, memory_order_relaxed);
+    counts[0] = vka_frame();
+    counts[1] = __atomic_load_n(&g_kn[E_vkCmdDispatch], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdDispatchBase], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdDispatchIndirect], __ATOMIC_RELAXED);
+    counts[2] = __atomic_load_n(&g_kn[E_vkCmdBindDescriptorSets], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdPushConstants], __ATOMIC_RELAXED);
+    counts[3] = __atomic_load_n(&g_kn[E_vkCmdPipelineBarrier], __ATOMIC_RELAXED);
+    tids[0] = vka_rec_tid();
+    tids[1] = vka_enc_tid();
+}
+
 // The pace line's view of the encoder: per frame, the time of each kind of call (from the timed sample) and their counts, since the last reading
 void vka_enc_pace(char *b, size_t n, double frames) {
     static uint64_t ln[E_N], lt[E_N], ltn[E_N];

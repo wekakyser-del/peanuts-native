@@ -99,7 +99,40 @@ final class Overlay {
     private boolean charging;
     private long notedAt, tempLoggedAt;   // tempLoggedAt: last [fc-temp] log line (v27, once a minute while the game runs)
     private long heatSampleAt, batteryAt, headroomAt;
-    private final FcPerformance performance = new FcPerformance();
+    // The host lives through Activity recreation. Keep cap ownership with that host.
+    private static final FcPerformance performance = new FcPerformance();
+    private final long[] work = new long[4];
+    private boolean menu, active, forceSample;
+    private long helpUntil, retryAfter;
+    private int misses, workers, lastSaved;
+    private float cpuLimit = Float.NaN;
+
+    String fcLabel() {
+        if (!active || performance.limit() <= 0) return "";
+        return (performance.scene.automatic() ? "AUTO " : menu ? "MENU " : "PLAY ") + performance.limit();
+    }
+
+    void fcSwitch(boolean automatic) {
+        if (automatic) performance.scene.auto();
+        else performance.scene.toggle();
+        forceSample = true;
+    }
+
+    void fcSuspend() {
+        if (active || workers > 0) Native.fcWork(work, false, false);
+        active = false;
+        workers = misses = 0;
+        helpUntil = 0;
+        forceSample = true;
+    }
+
+    private float fastestCap() {
+        readCpu();
+        Cluster fastest = null;
+        for (Cluster k : clusters) if (k.capKHz > 0 && (fastest == null || k.maxKHz > fastest.maxKHz)) fastest = k;
+        return fastest == null ? Float.NaN : (float) fastest.capKHz / fastest.maxKHz;
+    }
+
     int selectedCap(int live) { return performance.selection(live); }
     private final float[] rate = new float[6];
 
@@ -209,28 +242,56 @@ final class Overlay {
 
     private static final int[] DOT = {0xFF4CAF50, 0xFFFFC107, 0xFFF44336};
 
-    /** Check FC every five seconds while playing. Keep the slower SoC read and log at one minute. */
-    void tempLog(String titleId) {
+    /** Render counts at 2 Hz. Read sensors at 0.2 Hz and on a change of scene. */
+    void tempLog(String titleId, String status, boolean foreground) {
         long now = SystemClock.elapsedRealtime();
         boolean log = tempLoggedAt == 0 || now - tempLoggedAt >= 60000;
-        boolean sample = (heatSampleAt == 0 || now - heatSampleAt >= 5000) && TouchControls.isFcMobileGame(titleId);
+        boolean fc = TouchControls.isFcMobileGame(titleId) && !Prefs.limited(titleId) && !Prefs.ownRate(ctx, titleId);
+        boolean sustained = fc && Prefs.fcSustained(ctx, titleId);
+        int saved = fc ? Prefs.fpsCap(ctx, titleId) : 0;
+        boolean enabled = sustained && (saved == 60 || saved == 45 || saved == 40);
+        boolean fresh = enabled && Native.fps(rate);
+        if (enabled) {
+            // Try a shared group of performance cores briefly after repeated slow
+            // frames. Never compete with explicit thread placement or force clocks.
+            boolean assist = foreground && !menu && !Prefs.pinThreads(ctx, titleId)
+                    && thermal < 2 && batTemp < 43 && cpuLimit > 0 && cpuLimit < .55f;
+            if (!assist) helpUntil = 0;
+            if (assist && fresh && now >= retryAfter && rate[0] > 0 && rate[0] < performance.limit() * .90f) {
+                if (++misses >= 3) { helpUntil = now + 12000; retryAfter = now + 30000; misses = 0; }
+            } else misses = 0;
+            int count = Native.fcWork(work, menu && performance.limit() == 30, now < helpUntil);
+            if (workers != count) {
+                workers = count;
+                Native.note("[fc-workers] placed=" + workers + " cpuLimit=" + cpuLimit);
+            }
+            performance.scene.observe(now, work);
+            boolean detected = performance.scene.menu();
+            if (!active || detected != menu) forceSample = true;
+            active = true;
+            menu = detected;
+        } else if (active) {
+            fcSuspend();
+            menu = false;
+        }
+        if (fc && saved != lastSaved) { lastSaved = saved; forceSample = true; }
+        boolean sample = fc && (forceSample || heatSampleAt == 0 || now - heatSampleAt >= 5000);
         if (!sample && !log) return;
         readBattery();
         readThermal();
-        boolean fresh = Native.fps(rate);
+        if (!enabled) fresh = Native.fps(rate);
         if (sample) {
             heatSampleAt = now;
-            if (!Prefs.limited(titleId) && !Prefs.ownRate(ctx, titleId)) {
-                int saved = Prefs.fpsCap(ctx, titleId);
-                String status = Native.fpsCapStatus();
-                int target = performance.sample(now, Prefs.fcSustained(ctx, titleId), saved, status,
-                        batTemp, thermal, headroom, fresh ? rate[0] : Float.NaN);
-                if (target > 0) {
-                    Native.fpsCapSet(target);
-                    Native.note(String.format(Locale.ROOT, "[fc-heat] saved=%d before=%s target=%d battery=%.1fC thermal=%d headroom=%.2f fps=%.1f",
-                            saved, status, target, batTemp, thermal, headroom, fresh ? rate[0] : Float.NaN));
-                }
+            if (enabled) cpuLimit = fastestCap();
+            int target = performance.sample(now, sustained, saved, status, batTemp, thermal, headroom,
+                    fresh ? rate[0] : Float.NaN, cpuLimit, fresh ? rate[5] : Float.NaN, menu);
+            if (target > 0) Native.fpsCapSet(target);
+            if (target > 0 || forceSample || log) {
+                Native.note(String.format(Locale.ROOT, "[fc-mode] mode=%s scene=%s saved=%d before=%s target=%d heat=%d battery=%.1fC thermal=%d headroom=%.2f fps=%.1f cpuLimit=%.2f bindings=%d",
+                        enabled ? (performance.scene.automatic() ? "auto" : "manual") : "off", menu ? "menu" : "play",
+                        saved, status, performance.limit(), performance.heatLimit(), batTemp, thermal, headroom, fresh ? rate[0] : Float.NaN, cpuLimit, performance.scene.bindingsPerFrame()));
             }
+            forceSample = false;
         }
         if (!log) return;
         tempLoggedAt = now;
