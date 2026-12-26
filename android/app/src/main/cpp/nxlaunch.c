@@ -632,11 +632,11 @@ static int fc_place(int tids[2], int enable) {
 }
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_fcWork(JNIEnv *env, jclass cls, jlongArray out, jboolean menu, jboolean place) {
     (void)cls;
-    if (!nxhost_fc_work || !out || (*env)->GetArrayLength(env, out) < 4) return -1;
-    int64_t counts[4]; int tids[2];
+    if (!nxhost_fc_work || !out || (*env)->GetArrayLength(env, out) < 6) return -1;
+    int64_t counts[6] = {0}; int tids[2];
     nxhost_fc_work(counts, tids, menu);
-    jlong snapshot[4] = {counts[0], counts[1], counts[2], counts[3]};
-    (*env)->SetLongArrayRegion(env, out, 0, 4, snapshot);
+    jlong snapshot[6] = {counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]};
+    (*env)->SetLongArrayRegion(env, out, 0, 6, snapshot);
     return fc_place(tids, place);
 }
 

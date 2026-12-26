@@ -138,7 +138,9 @@ typedef struct { CB_FIELD VkRenderingInfo ri; } r_rend;
 typedef struct { CB_FIELD VkRenderPassBeginInfo rb; VkRenderPassAttachmentBeginInfo ab; VkSubpassContents sc; } r_rpb;
 typedef struct { CB_FIELD VkPipelineBindPoint bp; VkPipeline p; } r_pipe;
 typedef struct { CB_FIELD VkPipelineBindPoint bp; VkPipelineLayout l; uint32_t first, n, nd; const VkDescriptorSet *s; const uint32_t *d; } r_sets;
-typedef struct { CB_FIELD uint32_t first, n; const VkBuffer *b; const VkDeviceSize *o, *sz, *st; } r_vb;
+// The arrays follow the header in order. Optional sizes and strides cost no
+// space when absent. No producer pointers travel in a vertex binding record.
+typedef struct { CB_FIELD uint32_t first, n, sizes, strides; } r_vb;
 typedef struct { CB_FIELD VkBuffer b; VkDeviceSize o; VkIndexType t; } r_ib;
 typedef struct { CB_FIELD VkBuffer b; VkDeviceSize o, size; VkIndexType t; } r_ib2;   // PEANUTS: bounded draw ranges
 typedef struct { CB_FIELD uint32_t a, b, c, d; int32_t e; uint32_t f; } r_draw;   // draw (a count, b instances, c first, d first instance), indexed (e vertex offset, f first instance), dispatch (vkCmdDispatchBase: base a b c, groups d f e)
@@ -254,8 +256,12 @@ static void VKAPI_CALL e_vkCmdBindDescriptorSets(VkCommandBuffer cb, VkPipelineB
 static void VKAPI_CALL e_vkCmdBindVertexBuffers2(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBuffer *b, const VkDeviceSize *o, const VkDeviceSize *sz, const VkDeviceSize *st) {
     DIRECT(vkCmdBindVertexBuffers2, cb, first, n, b, o, sz, st);
     size_t a = n * sizeof(VkDeviceSize);
-    BEGIN(r_vb, E_vkCmdBindVertexBuffers2, A8(n * sizeof *b) + 3 * A8(a)); r->first = first; r->n = n;
-    r->b = (void *)cpy(&at, b, n * sizeof *b); r->o = (void *)cpy(&at, o, a); r->sz = sz ? (void *)cpy(&at, sz, a) : NULL; r->st = st ? (void *)cpy(&at, st, a) : NULL; END();
+    BEGIN(r_vb, E_vkCmdBindVertexBuffers2, A8(n * sizeof *b) + (1 + !!sz + !!st) * A8(a));
+    r->first = first; r->n = n; r->sizes = !!sz; r->strides = !!st;
+    cpy(&at, b, n * sizeof *b); cpy(&at, o, a);
+    if (sz) cpy(&at, sz, a);
+    if (st) cpy(&at, st, a);
+    END();
 }
 static void VKAPI_CALL e_vkCmdBindIndexBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkIndexType t) {
     DIRECT(vkCmdBindIndexBuffer, cb, b, o, t); BEGIN(r_ib, E_vkCmdBindIndexBuffer, 0); r->b = b; r->o = o; r->t = t; END();
@@ -334,10 +340,55 @@ static const void *info_of(const VkWriteDescriptorSet *w, size_t *n) {
     if (is_texel(w->descriptorType)) { *n = w->descriptorCount * sizeof(VkBufferView); return w->pTexelBufferView; }
     *n = w->descriptorCount * sizeof(VkDescriptorBufferInfo); return w->pBufferInfo;
 }
+// FC v33. Each ordinary draw write carries one value. Leave fixed fields
+// and pointers out of the cross-core ring. A null w with n > 0 tags this
+// format, so the reader never depends on the next submission's settings.
+static int g_compact;
+enum { PUSH_SMALL = 32 };
+typedef struct {
+    VkDescriptorType type;
+    uint32_t binding, element;
+    union { VkDescriptorImageInfo image; VkDescriptorBufferInfo buffer; VkBufferView view; };
+} push_value;
+
+static __attribute__((noinline)) void run_small_push(const r_push *r) {
+    const push_value *p = (const push_value *)((const uint8_t *)r + A8(sizeof *r));
+    VkWriteDescriptorSet w[PUSH_SMALL];
+    for (uint32_t k = 0; k < r->n; k++) {
+        w[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstBinding = p[k].binding, .dstArrayElement = p[k].element,
+                .descriptorType = p[k].type, .descriptorCount = 1};
+        if (is_img(p[k].type)) w[k].pImageInfo = &p[k].image;
+        else if (is_texel(p[k].type)) w[k].pTexelBufferView = &p[k].view;
+        else w[k].pBufferInfo = &p[k].buffer;
+    }
+    R.vkCmdPushDescriptorSetKHR(r->cb, r->bp, r->l, r->set, r->n, w);
+}
+
 static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet *w) {
     DIRECT(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
     size_t extra = A8(n * sizeof *w);
-    for (uint32_t k = 0; k < n; k++) { size_t sz; if (w[k].pNext || !info_of(&w[k], &sz)) FALLBACK(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w); extra += A8(sz); }
+    int small = g_compact && n && n <= PUSH_SMALL;
+    for (uint32_t k = 0; k < n; k++) {
+        size_t sz;
+        if (w[k].pNext || !info_of(&w[k], &sz)) FALLBACK(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
+        if (w[k].descriptorCount != 1 || w[k].dstSet) small = 0;
+        extra += A8(sz);
+    }
+    if (small) {
+        BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, A8(n * sizeof(push_value)));
+        r->bp = bp; r->l = l; r->set = set; r->n = n; r->w = NULL;
+        push_value *p = (push_value *)at;
+        for (uint32_t k = 0; k < n; k++) {
+            p[k].type = w[k].descriptorType;
+            p[k].binding = w[k].dstBinding; p[k].element = w[k].dstArrayElement;
+            if (is_img(p[k].type)) p[k].image = *w[k].pImageInfo;
+            else if (is_texel(p[k].type)) p[k].view = *w[k].pTexelBufferView;
+            else p[k].buffer = *w[k].pBufferInfo;
+        }
+        END();
+        return;
+    }
     BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, extra); r->bp = bp; r->l = l; r->set = set; r->n = n;
     VkWriteDescriptorSet *ww = (VkWriteDescriptorSet *)cpy(&at, w, n * sizeof *w); r->w = ww;
     for (uint32_t k = 0; k < n; k++) {
@@ -386,7 +437,14 @@ static void run(const hdr *h) {
     case E_vkCmdEndRenderPass: { C(r_val); R.vkCmdEndRenderPass(r->cb); break; }
     case E_vkCmdBindPipeline: { C(r_pipe); R.vkCmdBindPipeline(r->cb, r->bp, r->p); break; }
     case E_vkCmdBindDescriptorSets: { C(r_sets); R.vkCmdBindDescriptorSets(r->cb, r->bp, r->l, r->first, r->n, r->s, r->nd, r->d); break; }
-    case E_vkCmdBindVertexBuffers2: { C(r_vb); R.vkCmdBindVertexBuffers2(r->cb, r->first, r->n, r->b, r->o, r->sz, r->st); break; }
+    case E_vkCmdBindVertexBuffers2: { C(r_vb);
+        const uint8_t *data = (const uint8_t *)r + A8(sizeof *r);
+        const VkBuffer *buf = (const VkBuffer *)data;
+        const VkDeviceSize *off = (const VkDeviceSize *)(data + A8(r->n * sizeof *buf));
+        const VkDeviceSize *next = off + r->n;
+        R.vkCmdBindVertexBuffers2(r->cb, r->first, r->n, buf, off,
+                r->sizes ? next : NULL, r->strides ? next + r->sizes * r->n : NULL);
+        break; }
     case E_vkCmdBindIndexBuffer: { C(r_ib); R.vkCmdBindIndexBuffer(r->cb, r->b, r->o, r->t); break; }
     case E_vkCmdBindIndexBuffer2KHR: { C(r_ib2); R.vkCmdBindIndexBuffer2KHR(r->cb, r->b, r->o, r->size, r->t); break; }   // PEANUTS: bounded draw ranges
     case E_vkCmdDraw: { C(r_draw); R.vkCmdDraw(r->cb, r->a, r->b, r->c, r->d); break; }
@@ -420,7 +478,7 @@ static void run(const hdr *h) {
     case E_vkCmdSetPrimitiveRestartEnable: { C(r_val); R.vkCmdSetPrimitiveRestartEnable(r->cb, r->v[0]); break; }
     case E_vkCmdSetBlendConstants: { C(r_val); R.vkCmdSetBlendConstants(r->cb, r->f); break; }
     case E_vkCmdSetLineWidth: { C(r_val); R.vkCmdSetLineWidth(r->cb, r->f[0]); break; }
-    case E_vkCmdPushDescriptorSetKHR: { C(r_push); R.vkCmdPushDescriptorSetKHR(r->cb, r->bp, r->l, r->set, r->n, r->w); break; }
+    case E_vkCmdPushDescriptorSetKHR: { C(r_push); if (!r->w && r->n) { run_small_push(r); break; } R.vkCmdPushDescriptorSetKHR(r->cb, r->bp, r->l, r->set, r->n, r->w); break; }
     case E_vkCmdSetVertexInputEXT: { C(r_vin); R.vkCmdSetVertexInputEXT(r->cb, r->nb, r->b, r->na, r->a); break; }
     case E_vkCmdPushConstants: { C(r_pc); R.vkCmdPushConstants(r->cb, r->l, r->st, r->o, r->n, r->p); break; }
     case E_vkCmdBeginQuery: { C(r_qry); R.vkCmdBeginQuery(r->cb, r->qp, r->q, r->f); break; }
@@ -514,6 +572,7 @@ void vka_enc_start(VkCommandBuffer cb) {
     vka_enc_sync();
     extern int vka_gp_active;
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
+    g_compact = VKA_ENV("DM_VK_ENC_COMPACT", 0);
     { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
     { int us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
@@ -537,7 +596,7 @@ int vka_enc_call(void (*fn)(const void *), const void *arg, size_t n) {
 void vka_enc_switch(VkCommandBuffer cb) { atomic_store(&g_ecb, cb); flush_pub(); }   // (the part's submit handed over at once)
 // Snapshot the same counters as vka_enc_pace, without resetting the log window,
 // queuing a GPU command, or copying back any pixels. Called twice a second in FC.
-void nxhost_fc_work(int64_t counts[4], int tids[2], int menu) {
+void nxhost_fc_work(int64_t counts[6], int tids[2], int menu) {
     extern _Atomic int vka_fc_menu;
     uint64_t vka_frame(void);
     int vka_rec_tid(void);
@@ -549,6 +608,13 @@ void nxhost_fc_work(int64_t counts[4], int tids[2], int menu) {
     counts[2] = __atomic_load_n(&g_kn[E_vkCmdBindDescriptorSets], __ATOMIC_RELAXED)
               + __atomic_load_n(&g_kn[E_vkCmdPushConstants], __ATOMIC_RELAXED);
     counts[3] = __atomic_load_n(&g_kn[E_vkCmdPipelineBarrier], __ATOMIC_RELAXED);
+    // Cumulative wall and CPU time of completed submissions, in ns.
+    void vka_worker_waits(uint64_t *, uint64_t *);
+    uint64_t vka_worker_sub_cpu(void);
+    uint64_t recording;
+    vka_worker_waits(NULL, &recording);
+    counts[4] = recording;
+    counts[5] = vka_worker_sub_cpu();
     tids[0] = vka_rec_tid();
     tids[1] = vka_enc_tid();
 }

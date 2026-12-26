@@ -735,6 +735,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         ResScale.env(this, id, env);   // PEANUTS: Resolution scale (DM_RES_SCALE) when it is not 1x
         if (Prefs.fcSustained(this, id)) {
             env.add("DM_VK_GPU_FLOOR_AUTO=1");   // let the driver's clock floor follow the work per frame where supported
+            env.add("DM_VK_ENC_COMPACT=1");    // smaller cross-core descriptor records
             env.add("PN_LOCK_SPIN=50");          // short lock handoffs in FC matches (issue #392)
         }
         dev.peanuts.Companion.env(this, id, env);   // PEANUTS: companions off (PN_COMPANION=off) when the title's Second screen is Off

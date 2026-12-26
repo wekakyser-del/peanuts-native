@@ -106,7 +106,55 @@ public final class FcPerformanceJvmTest {
             assert p.sample(150000 + 5000 * i, true, 60, "60 63 60", 39.7f, 0, NONE, 55, .37f, 13, false) == (i == 2 ? 45 : 0);
     }
 
+    private static final class Trial {
+        final FcWorkers workers = new FcWorkers();
+        final long[] work = new long[6];
+        long now;
+        boolean tick(boolean allow, int cap, int fps, int frames, int recording, int cpu, int gpu, int count) {
+            work[0] += frames;
+            work[4] += recording * frames * 1000000L;
+            work[5] += cpu * frames * 1000000L;
+            return workers.sample(now += 500, cap, allow, fps, gpu, work, count);
+        }
+        boolean drop() { return tick(true, 40, 25, 13, 17, 10, 11, 2); }
+        void start() {
+            assert !drop() && !drop() && !drop() && drop();
+            assert workers.placed();
+        }
+    }
+
+    private static void checkWorkers() {
+        Trial t = new Trial();
+        for (int i = 0; i < 8; i++) {
+            assert !t.tick(true, 40, 24, 12, 28, 26, 29, 0); // GPU busy
+            assert !t.tick(true, 40, 27, 14, 8, 7, 9, 0);   // light recording
+            assert !t.tick(true, 40, 29, 20, 18, 11, 10, 0); // stale HUD
+        }
+        assert !t.drop() && !t.drop() && t.drop();
+        for (int i = 0; i < 7; i++) assert t.drop();
+        assert !t.drop() && t.workers.reason.equals("no-gain");
+        for (int i = 0; i < 55; i++) assert !t.drop();
+        t = new Trial(); t.start();
+        for (int i = 0; i < 7; i++) assert t.tick(true, 40, 39, 20, 11, 10, 10, 2);
+        assert !t.tick(true, 40, 40, 20, 11, 10, 10, 2) && t.workers.reason.equals("stable");
+        t = new Trial(); t.start();
+        assert !t.tick(false, 40, 25, 13, 17, 10, 11, 2); // menu, background or heat
+        t = new Trial(); t.start();
+        assert !t.tick(true, 45, 25, 13, 17, 10, 11, 2);
+        t = new Trial(); t.start(); t.now += 5000;
+        assert !t.drop();
+        t = new Trial(); t.start();
+        assert !t.tick(true, 40, 25, 13, 17, 10, 11, 0);
+        t = new Trial(); t.start();
+        for (int i = 0; i < 39; i++) assert t.tick(true, 40, 35, 17, 22, 20, -1, 1);
+        assert !t.drop() && t.workers.reason.equals("timeout");
+        t.workers.reset();
+        t.start();
+        assert !t.tick(true, 40, 25, 0, 0, 0, -1, 1);
+    }
+
     public static void main(String[] args) {
+        checkWorkers();
         scenes();
         limits();
         new FcPerformanceJvmTest().run();

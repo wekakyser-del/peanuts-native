@@ -3,8 +3,8 @@
 #include <stdint.h>
 
 struct ANativeWindow;
-// FC launcher sampler. Read-only cumulative frame / dispatch / sets+constants / barrier counts, plus worker IDs.
-__attribute__((visibility("default"))) void nxhost_fc_work(int64_t counts[4], int tids[2], int menu);
+// FC launcher sampler. Read-only cumulative frame / dispatch / sets+constants / barrier counts, recording ns, CPU ns and worker IDs.
+__attribute__((visibility("default"))) void nxhost_fc_work(int64_t counts[6], int tids[2], int menu);
 // PEANUTS: opt-in guest Vulkan. A WSI call holds its window generation until it returns.
 void *vka_guest_import(const char *name);
 int vka_guest_enabled(void);
