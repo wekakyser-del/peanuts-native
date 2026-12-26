@@ -441,6 +441,7 @@ final class SidePanel extends FrameLayout {
             });
         } else {
             int live = Integer.parseInt(Native.fpsCapStatus().split(" ")[0]), cur = live >= 0 ? live : Prefs.fpsCap(act, game());   // the cap in effect (env.txt or DM_CTL may have set another)
+            if (act instanceof GameActivity) cur = ((GameActivity) act).selectedCap(cur);
             if (Prefs.ownRate(act, game())) cur = 0;
             int[] choices = FrameRateCaps.targetMenu();
             for (int i = 0; i < choices.length; i++) {
@@ -953,6 +954,8 @@ final class SidePanel extends FrameLayout {
                     : now <= 0 ? "Starting…"
                     : own ? "This game picks its own frame rate."
                     : "Now " + now + " fps" + (cap > 0 ? ", capped at " + cap : ", the game's own") + "." + (f.length > 4 && f[4].equals("1") ? " " + Prefs.HEAT_TEXT : "");   // PEANUTS: held for heat
+            if (act instanceof GameActivity && ((GameActivity) act).selectedCap(cap) != cap)
+                s += " Cooling temporarily. Selected " + ((GameActivity) act).selectedCap(cap) + " fps.";
             fpsNow.setText(dev.peanuts.smooth.DevView.panel(act, s));   // PEANUTS: Developer view off: player words
         }
         if (lsfgNow != null) { String st = Native.frameGenStatus(); int sp = st.indexOf(' '); lsfgNow.setText(dev.peanuts.smooth.DevView.frameGen(act, st, "Now: " + (sp > 0 ? st.substring(sp + 1) : st))); }   // PEANUTS: Developer view off: the state in player words

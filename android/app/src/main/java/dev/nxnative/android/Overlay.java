@@ -98,7 +98,9 @@ final class Overlay {
     private float headroom = Float.NaN, batTemp = Float.NaN;
     private boolean charging;
     private long notedAt, tempLoggedAt;   // tempLoggedAt: last [fc-temp] log line (v27, once a minute while the game runs)
-    private boolean fcHeatHeld;   // v29: the thermal cap is holding FC 27 at 40 fps (the player's saved 45 is untouched)
+    private long heatSampleAt, batteryAt, headroomAt;
+    private final FcPerformance performance = new FcPerformance();
+    int selectedCap(int live) { return performance.selection(live); }
     private final float[] rate = new float[6];
 
     // The memory, read every 2 s on a thread of its own (ActivityManager.getMemoryInfo is a call into the system server; the UI thread only formats what it last read)
@@ -155,13 +157,19 @@ final class Overlay {
 
     private void readThermal() {
         thermal = power != null ? power.getCurrentThermalStatus() : -1;
-        if (power != null && ticks % 4 == 1) headroom = power.getThermalHeadroom(10);   // NaN when asked more than about once a second: every 2 s
+        long now = SystemClock.elapsedRealtime();
+        if (power != null && (headroomAt == 0 || now - headroomAt >= 10000)) {
+            headroomAt = now;
+            headroom = power.getThermalHeadroom(10);
+        }
     }
 
     private void readBattery() {
-        if (ticks % 4 != 1 && batLevel >= 0) return;   // every 2 s
+        long now = SystemClock.elapsedRealtime();
+        if (batteryAt != 0 && now - batteryAt < 2000) return;
+        batteryAt = now;
         Intent b = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));   // the sticky broadcast: no receiver is registered
-        if (b == null) return;
+        if (b == null) { batTemp = Float.NaN; batLevel = -1; return; }
         int l = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1), s = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100), t = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
         int st = b.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
         batLevel = l >= 0 && s > 0 ? l * 100 / s : -1;
@@ -201,46 +209,40 @@ final class Overlay {
 
     private static final int[] DOT = {0xFF4CAF50, 0xFFFFC107, 0xFFF44336};
 
-    /** v27: one [fc-temp] line a minute into the game log (battery + SoC temperature, fps, thermal status/headroom), from the same sources the overlay
-     *  displays (readBattery, SocTemp, Native.fps). Called from GameActivity's 500 ms tick only while the game runs resumed, so it stops in the
-     *  background; the readings are the cheap sticky-broadcast / cached-zone ones, once a minute. */
+    /** Check FC every five seconds while playing. Keep the slower SoC read and log at one minute. */
     void tempLog(String titleId) {
         long now = SystemClock.elapsedRealtime();
-        if (tempLoggedAt != 0 && now - tempLoggedAt < 60000) return;
-        tempLoggedAt = now;
-        int t = ticks; ticks = 1;   // readBattery/readThermal throttle on ticks % 4, which only advances while the overlay shows: force a fresh read
+        boolean log = tempLoggedAt == 0 || now - tempLoggedAt >= 60000;
+        boolean sample = (heatSampleAt == 0 || now - heatSampleAt >= 5000) && TouchControls.isFcMobileGame(titleId);
+        if (!sample && !log) return;
         readBattery();
         readThermal();
-        ticks = t;
-        fcHeatCap(titleId);
         boolean fresh = Native.fps(rate);
+        if (sample) {
+            heatSampleAt = now;
+            if (!Prefs.limited(titleId) && !Prefs.ownRate(ctx, titleId)) {
+                int saved = Prefs.fpsCap(ctx, titleId);
+                String status = Native.fpsCapStatus();
+                int target = performance.sample(now, Prefs.fcSustained(ctx, titleId), saved, status,
+                        batTemp, thermal, headroom, fresh ? rate[0] : Float.NaN);
+                if (target > 0) {
+                    Native.fpsCapSet(target);
+                    Native.note(String.format(Locale.ROOT, "[fc-heat] saved=%d before=%s target=%d battery=%.1fC thermal=%d headroom=%.2f fps=%.1f",
+                            saved, status, target, batTemp, thermal, headroom, fresh ? rate[0] : Float.NaN));
+                }
+            }
+        }
+        if (!log) return;
+        tempLoggedAt = now;
         int soc = dev.peanuts.overlay.SocTemp.celsius();
-        Native.note(String.format(Locale.ROOT, "[fc-temp] battery=%sC soc=%sC fps=%s thermal=%d headroom=%s charging=%s",
+        Native.note(String.format(Locale.ROOT, "[fc-temp] battery=%sC soc=%sC fps=%s thermal=%d headroom=%s charging=%s gpu_ms=%s",
                 Float.isNaN(batTemp) ? "?" : String.format(Locale.ROOT, "%.1f", batTemp),
                 soc == dev.peanuts.overlay.SocTemp.NONE ? "?" : String.valueOf(soc),
                 fresh ? String.format(Locale.ROOT, "%.0f", rate[0]) : "?",
                 thermal,
                 Float.isNaN(headroom) ? "?" : String.format(Locale.ROOT, "%.2f", headroom),
-                charging ? "yes" : "no"));
-    }
-
-    /** v29: thermal frame cap for FC 27 only. The player's saved cap is never written: when it is 45 and the battery reaches 42 C, the live cap
-     *  drops to 40 through Native.fpsCapSet (the same live call the in-game panel uses for this fps_target game; no restart), and returns to 45
-     *  once the battery is under 40.5 C (hysteresis, checked once a minute with the [fc-temp] line). A saved cap other than 45 is left alone; if
-     *  the player changes the cap while held, the hold simply ends and their pick stands. */
-    private void fcHeatCap(String titleId) {
-        if (!TouchControls.isFcMobileGame(titleId) || Prefs.limited(titleId) || Float.isNaN(batTemp)) return;
-        int saved = Prefs.fpsCap(ctx, titleId);
-        if (saved != 45) { fcHeatHeld = false; return; }
-        if (!fcHeatHeld && batTemp >= 42f) {
-            Native.fpsCapSet(40);
-            fcHeatHeld = true;
-            Native.note(String.format(Locale.ROOT, "[fc-heat] battery=%.1fC: frame cap 45 -> 40 until under 40.5C (saved cap stays 45)", batTemp));
-        } else if (fcHeatHeld && batTemp < 40.5f) {
-            Native.fpsCapSet(45);
-            fcHeatHeld = false;
-            Native.note(String.format(Locale.ROOT, "[fc-heat] battery=%.1fC: frame cap back to 45", batTemp));
-        }
+                charging ? "yes" : "no",
+                fresh && rate[5] >= 0 ? String.format(Locale.ROOT, "%.1f", rate[5]) : "?"));
     }
 
     /** The text for the top-right view, or null when no item there is on */

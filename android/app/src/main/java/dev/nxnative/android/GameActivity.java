@@ -61,6 +61,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private TextView overlay;
     private TextView tag, fps;   // the build tag (top left) and the frame rate with the other items (top right, Overlay) as views over the game, shown only while the host's present does not draw them (fpsTick)
     private Overlay stats;
+    int selectedCap(int live) { return stats == null ? live : stats.selectedCap(live); }
     private final dev.peanuts.display.RunningDisplayMode runningDisplayMode = new dev.peanuts.display.RunningDisplayMode();   // PEANUTS: running-cap platform mitigation
     private Overlay.Block tagBlock, fpsBlock;   // the build tag and the items as pixels for the host's present (fpsTick)
     private String fpsShown;   // the text the top-right view has (Overlay.key): set again only when it changes
@@ -491,7 +492,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (started && resumedNow && !stopped && !paused) runningDisplayMode.update(this, Native.fpsCapStatus(), Native.frameGenEnabled(), Lsfg.target(this), Lsfg.multiplier(this));
         else runningDisplayMode.clear(this);
         if (stopped || paused) { ui.postDelayed(this::fpsTick, 2000); return; }   // nothing to show: no readings (thermal, battery, the host's counters) while suspended
-        if (started && resumedNow) stats.tempLog(titleId());   // v27: [fc-temp] once a minute in the game log, overlay on or off; v29: the FC thermal cap rides the same minute
+        if (started && resumedNow) stats.tempLog(titleId());   // Thermal control also runs with the overlay hidden.
         if (started && resumedNow) presentationDeadlineUpdate();   // PEANUTS: reuse the active 500 ms tick, after the mode request
         boolean on = overlayOn() && !dev.peanuts.ui.GameScreen.hidesOverlay(this);   // PEANUTS: && !GameScreen.hidesOverlay (the second screen's stats page is up)
         CharSequence t = on ? stats.tick() : null, g = on && dev.peanuts.overlay.Hud.tagOn(this) ? tag.getText() : null;   // PEANUTS: Hud.tagOn (off by default under the pill)
@@ -695,6 +696,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         Profile prof = Profile.of(id);
         ScreenMode.env(this, id, env);   // PEANUTS: Console mode (DM_OPMODE) for a game whose Resolution does not set it
         ResScale.env(this, id, env);   // PEANUTS: Resolution scale (DM_RES_SCALE) when it is not 1x
+        if (Prefs.fcSustained(this, id)) {
+            env.add("DM_VK_GPU_FLOOR_AUTO=1");   // let the driver's clock floor follow the work per frame where supported
+            env.add("PN_LOCK_SPIN=50");          // short lock handoffs in FC matches (issue #392)
+        }
         dev.peanuts.Companion.env(this, id, env);   // PEANUTS: companions off (PN_COMPANION=off) when the title's Second screen is Off
         dev.peanuts.amiibo.AmiiboSwitch.env(this, id, env);   // PEANUTS: amiibo (PN_AMIIBO=1) only for a game the player turned it on for (#582); any other keeps hle_sdk16.c's nfc and nfp
         dev.peanuts.shaders.HostWatch.env(this, id, env);   // PEANUTS: Smoother next start: the Peanuts tab's backend (ShaderWatch) in the game's process
@@ -1652,7 +1657,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 if (Prefs.limited(titleId())) return Prefs.paceCap(act, titleId());
                 if (Prefs.ownRate(act, titleId())) return 0;
                 int live = Integer.parseInt(Native.fpsCapStatus().split(" ")[0]);
-                int cur = live >= 0 ? live : Prefs.fpsCap(act, titleId());
+                int cur = live >= 0 ? selectedCap(live) : Prefs.fpsCap(act, titleId());
                 return cur < 0 ? 0 : cur;
             }
             @Override public void cap(int v) {

@@ -49,7 +49,7 @@ final class ResScale {
     /** The host's line: none at 1x, nor for a game without the row */
     static void env(Context c, String id, List<String> env) {
         if (hidden(id)) return;
-        int q = quarters(c, id);
+        int q = FcPerformance.scale(quarters(c, id), Prefs.fcSustained(c, id));
         if (q != ONE) env.add("DM_RES_SCALE=" + VALUE[index(q)]);
     }
 
@@ -67,6 +67,8 @@ final class ResScale {
                 done.run();
             }).setNegativeButton("Cancel", null).show();
         }).value(SHORT[index(quarters(a, id))] + (own(a, id) ? "" : " (default)")).chevron(a);
+        if (Prefs.fcSustained(a, id) && quarters(a, id) > 3)
+            return s.value("0.75x").note("Sustained performance limits the scale to 0.75x. Saved scale: " + SHORT[index(quarters(a, id))] + ".");
         return s.note(NOTE);
     }
 

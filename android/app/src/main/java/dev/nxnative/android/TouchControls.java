@@ -67,14 +67,15 @@ final class TouchControls extends View {
     private static final int FC_SEQ_HOLD_MS = 120;   // how long a scripted hold (chip, driven pass, lob) holds
     private static final int FC_RUN_MIN_MS = 300;   // the run's L hold is at least this long, even on a quick lift — the v12 RUN auto-released after 250 ms and the game never registered it (v17: the run is a LONG PRESS on THROUGH down, L held for the full finger-down duration, at least 300 ms — the user corrected that Trigger Run is a long press, not a tap)
     private static final int FC_FINESSE_LEAD_MS = 120;   // the finesse modifier ZR leads A by this long, so the game registers it before the shot (was 60: too short — the game still sampled A first when the real finger had already held it; v14 defers the SHOOT press entirely, so ZR genuinely leads now)
-    private static final int FC_POWER_DEFAULT_MS = 350, FC_POWER_MIN_MS = 200, FC_POWER_MAX_MS = 500, FC_POWER_STEP_MS = 25;
+    private static final int FC_POWER_DEFAULT_MS = 350, FC_POWER_MIN_MS = 200, FC_POWER_MAX_MS = 500, FC_CHARGE_STEP_MS = 25;
+    private static final int FC_FINESSE_DEFAULT_MS = 250, FC_FINESSE_MIN_MS = 125, FC_FINESSE_MAX_MS = 500;
+    private static final String FC_FINESSE_HOLD_KEY = "fc_finesse_hold_ms@" + FC_TITLE_ID;
     private static final int FC_POWER_LEAD_MS = 100;
     private static final String FC_POWER_HOLD_KEY = "fc_power_hold_ms@" + FC_TITLE_ID, FC_POWER_LR_KEY = "fc_power_lr@" + FC_TITLE_ID;
     private static final int FC_THROUGH_EARLY_COMMIT_MS = 160;   // v22: THROUGH's small-displacement hold commits at 160 ms (SHOOT keeps 90): a slow start of the down swipe (Trigger Run) can no longer commit X first — a committed X is a through pass that fires the moment the run takes the finger over
     private static final int FC_CORNER_MIN_MS = 250, FC_CORNER_MAX_MS = 1000;   // v26: min 250 (was 450) and a 1 s ceiling — the corner cross was too strong (v24's 450 ms minimum plus the finger's own hold)
     private static final int FC_CORNER_MIN_MS_OLD = 450;   // v24: the corner cross (THROUGH left / right) holds Y at least this long, even on a quick lift, so it never goes out weak by accident
     private static final int FC_MOD_RELEASE_MS = 80;   // v21: a modifier (ZR for the finesse) lets go this long AFTER its button — the game samples the modifier at the shot's release, exactly like the power shot's L+R (A up first, L+R 80 ms later); before v21 ZR and A went up in the same frame, so the release saw no modifier and the finesse came out as a plain ground shot
-    private static final int FC_FINESSE_HOLD_MS = 250;   // user 2026-12-15: 250 (300 still felt too high); v21 had 400, v25 300   // the finesse shot holds this long, so it has the power to lift and curl (the generic 120 ms hold is a weak low shot that stays on the ground)
     private static final int FC_DECIDE_MS = 250;   // the SHOOT / THROUGH decision window, shared (v15, was FC_SHOOT_DECIDE_MS = 80 for SHOOT only): on touch-down the button is NOT sent yet — 250 ms to tell a tap from a swipe from a hold, so the swipe's synthetic sequence (finesse: ZR leads A; lob: L leads X; run: L alone) is never preceded by a real button the game already read (80 ms was too short: a deliberate swipe must travel 40 dp first, which typically takes longer than 80 ms, so the decision usually committed the real button before the swipe fired — every finesse came out a ground shot and every lob came out high). A tap's lift still fires its synthetic tap at once, so taps gain no latency; a hold past the window commits the real button.
     private static final int FC_EARLY_COMMIT_MS = 90;   // a small-displacement hold commits early, at 90 ms instead of the full 250 ms — the shot fires sooner and the game sees a longer hold, so a long press is a strong shot (the user reported shots weak even on a long press: the 250 ms window ate the hold). fcDecide is first posted at this delay and re-checks displacement while a press is pending, so this early path actually runs. The check is not at 70 ms: a swipe starts from rest and accelerates, so its displacement grows roughly with the square of time early on; the extra 20 ms gives a starting finesse/lob/run swipe about 1.65x the displacement to reveal itself, while a normal shot still commits 160 ms sooner than the full window. Thumb drift may produce MOVE events during a normal hold, but it does not delay the commit while displacement stays within the limits below.
     private static final int FC_EARLY_COMMIT_MAX_DP = 8;   // the largest total displacement from touch-down that still counts as a hold for the early commit — thumb drift during a normal press is only a few dp, while a deliberate swipe must exceed this small threshold well before FC_SWIPE_MIN_DP (40 dp); at 15 dp a starting finesse swipe was still inside the limit at the early check, so A committed as a ground shot before ZR could lead
@@ -385,6 +386,7 @@ final class TouchControls extends View {
         fcMobile = on;
         fcAttack = prefs().getBoolean("fc_attack@" + FC_TITLE_ID, true);
         fcOn = prefs().getBoolean("fc_on@" + FC_TITLE_ID, true);
+        fcFinesseHoldMs = Math.max(FC_FINESSE_MIN_MS, Math.min(FC_FINESSE_MAX_MS, prefs().getInt(FC_FINESSE_HOLD_KEY, FC_FINESSE_DEFAULT_MS)));
         fcPowerLegacy = prefs().getBoolean(FC_POWER_LR_KEY, false);
         fcPowerHoldMs = Math.max(FC_POWER_MIN_MS, Math.min(FC_POWER_MAX_MS, prefs().getInt(FC_POWER_HOLD_KEY, FC_POWER_DEFAULT_MS)));
         fcResetGestures();
@@ -1232,7 +1234,7 @@ final class TouchControls extends View {
         fcFired[s] = true;
         if (role == FC_A && fcAttack) {
             if (left || right) fcFakeShot(s, ctl, dx, dy);   // a fake shot in that direction: A then B quickly, the stick toward the swipe
-            else if (down) { if (fcSent[s] && !fcReleased[s]) fcFinesseHeld(s); else fcFinesse(s, ctl); }   // finesse: ZR leads A by 120 ms, the shot holds 400 ms so it lifts and curls; if A was already sent (late swipe) only ZR is added, never a second A
+            else if (down) { if (fcSent[s] && !fcReleased[s]) fcFinesseHeld(s); else fcFinesse(s, ctl); }   // finesse: ZR leads A by 120 ms, the slider sets the hold; if A was already sent (late swipe) only ZR is added, never a second A
             else fcCombo(s, fcL, ctl);                   // chip: L+A
         } else if (role == FC_LOW && fcAttack) {
             if (up) fcTapCtl(s, fcY);                    // cross: Y (the high pass / cross in the swapped attack mapping; this was a plain X tap before the swap)
@@ -1313,7 +1315,7 @@ final class TouchControls extends View {
     }
     // The dedicated POWER button owns its two pointers until the shot finishes or the overlay resets.
     private boolean fcPowerLegacy;
-    private int fcPowerHoldMs = FC_POWER_DEFAULT_MS;
+    private int fcPowerHoldMs = FC_POWER_DEFAULT_MS, fcFinesseHoldMs = FC_FINESSE_DEFAULT_MS;
     private int fcPowerBtnMods = -1, fcPbSyn = -1, fcPbCtl = -1;
     private boolean fcPbModsDown, fcPbShotDown;
     private final Runnable fcPbFinish = this::fcPowerBtnStop;
@@ -1411,14 +1413,14 @@ final class TouchControls extends View {
         }, 2);
     }
 
-    /** Finesse shot (SHOOT swiped down, v17): ZR leads A by 120 ms so the game registers the modifier before the shot, and the shot holds 280 ms so it has the power to lift and curl — the generic 120 ms hold is a weak low shot that stays on the ground. ZR is the finesse modifier in the user's custom settings (R was the modifier under Classic; R now sprints). The lead works now because the SHOOT press is deferred: no real A was ever sent before ZR, so ZR genuinely goes down first (before the fix, the finger's A was already held from touch-down and the game read a ground shot). SHOOT swipe-down only; there is no separate FINESSE button. */
+    /** Quick swipe down on SHOOT. The selected duration applies to A only. */
     private void fcFinesse(int s, int btn) {
         if (fcZr < 0 || btn < 0) return;
         fcRelease(s);
         fcPlay(new int[][] {
             {0, 0, MotionEvent.ACTION_DOWN, fcZr, 0, 0},          // ZR first: the finesse modifier leads
             {FC_FINESSE_LEAD_MS, 1, MotionEvent.ACTION_DOWN, btn, 0, 0},   // 120 ms later, A
-            {FC_FINESSE_HOLD_MS, 1, MotionEvent.ACTION_UP, btn, 0, 0},     // 300 ms hold (v25): enough power to lift and curl without sailing over
+            {fcFinesseHoldMs, 1, MotionEvent.ACTION_UP, btn, 0, 0},
             {FC_MOD_RELEASE_MS, 0, MotionEvent.ACTION_UP, fcZr, 0, 0},     // v21: ZR lets go 80 ms AFTER A, so it is still held when the game samples the release
         }, 2);
     }
@@ -2122,6 +2124,28 @@ final class TouchControls extends View {
     Runnable openSettings;
     private void settings() { if (openSettings != null) openSettings.run(); }
 
+    private SeekBar chargeRow(Context ctx, LinearLayout box, String name, int ms, int min, int max, String key, java.util.function.IntConsumer update) {
+        TextView label = new TextView(ctx);
+        SeekBar bar = new SeekBar(ctx);
+        label.setText(name + " charge " + ms + " ms");
+        bar.setMax((max - min) / FC_CHARGE_STEP_MS);
+        bar.setProgress((ms - min) / FC_CHARGE_STEP_MS);
+        bar.setKeyProgressIncrement(1);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar slider, int value, boolean fromUser) {
+                int hold = min + value * FC_CHARGE_STEP_MS;
+                update.accept(hold);
+                label.setText(name + " charge " + hold + " ms");
+                prefs().edit().putInt(key, hold).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar slider) {}
+            @Override public void onStopTrackingTouch(SeekBar slider) {}
+        });
+        box.addView(label);
+        box.addView(bar);
+        return bar;
+    }
+
     /** The on-screen controls' rows of the in-game panel: Auto / On / Off, opacity, size, the haptic tick, the log over the game, Reset and the layout editor; each applies at once (kept for every game). FC 27 only: an "FC button size" row for the new buttons (70..130 %). */
     void controlRows(Context ctx, LinearLayout box) {
         RadioGroup mg = new RadioGroup(ctx);
@@ -2169,11 +2193,7 @@ final class TouchControls extends View {
         box.addView(ol); box.addView(os); box.addView(sl); box.addView(ss);
         if (fcMobile) {
             box.addView(fl); box.addView(fs); box.addView(fb);
-            TextView powerLabel = new TextView(ctx);
-            SeekBar power = new SeekBar(ctx);
-            power.setMax((FC_POWER_MAX_MS - FC_POWER_MIN_MS) / FC_POWER_STEP_MS);
-            power.setProgress((fcPowerHoldMs - FC_POWER_MIN_MS) / FC_POWER_STEP_MS);
-            power.setKeyProgressIncrement(1);
+            SeekBar power = chargeRow(ctx, box, "POWER", fcPowerHoldMs, FC_POWER_MIN_MS, FC_POWER_MAX_MS, FC_POWER_HOLD_KEY, ms -> fcPowerHoldMs = ms);
             CheckBox legacy = new CheckBox(ctx);
             legacy.setText("POWER: use L + R instead of ZL + ZR");
             legacy.setChecked(fcPowerLegacy);
@@ -2182,21 +2202,13 @@ final class TouchControls extends View {
                 prefs().edit().putBoolean(FC_POWER_LR_KEY, checked).apply();
                 relayout();
             });
-            powerLabel.setText("POWER charge " + fcPowerHoldMs + " ms");
-            power.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
-                    fcPowerHoldMs = FC_POWER_MIN_MS + value * FC_POWER_STEP_MS;
-                    powerLabel.setText("POWER charge " + fcPowerHoldMs + " ms");
-                    prefs().edit().putInt(FC_POWER_HOLD_KEY, fcPowerHoldMs).apply();
-                }
-                @Override public void onStartTrackingTouch(SeekBar bar) {}
-                @Override public void onStopTrackingTouch(SeekBar bar) {}
-            });
-            box.addView(powerLabel); box.addView(power); box.addView(legacy);
+            box.addView(legacy);
+            SeekBar finesse = chargeRow(ctx, box, "FINESSE", fcFinesseHoldMs, FC_FINESSE_MIN_MS, FC_FINESSE_MAX_MS, FC_FINESSE_HOLD_KEY, ms -> fcFinesseHoldMs = ms);
             reset.setOnClickListener(v -> {
                 resetCommon.run();
                 fs.setProgress(30); fb.setChecked(true); legacy.setChecked(false);
-                power.setProgress((FC_POWER_DEFAULT_MS - FC_POWER_MIN_MS) / FC_POWER_STEP_MS);
+                finesse.setProgress((FC_FINESSE_DEFAULT_MS - FC_FINESSE_MIN_MS) / FC_CHARGE_STEP_MS);
+                power.setProgress((FC_POWER_DEFAULT_MS - FC_POWER_MIN_MS) / FC_CHARGE_STEP_MS);
             });
         } else reset.setOnClickListener(v -> resetCommon.run());
         box.addView(hb); box.addView(lb); box.addView(tb); box.addView(reset);
