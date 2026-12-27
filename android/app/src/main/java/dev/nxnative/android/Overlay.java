@@ -102,6 +102,8 @@ final class Overlay {
     // The host lives through Activity recreation. Keep cap ownership with that host.
     private static final FcPerformance performance = new FcPerformance();
     private final long[] work = new long[8];
+    private final FcLoad load = new FcLoad();
+    private int hints;
     private final FcWorkers placement = new FcWorkers();
     private boolean menu, active, forceSample;
     private int workers, lastSaved;
@@ -119,7 +121,9 @@ final class Overlay {
     }
 
     void fcSuspend() {
-        if (active || workers > 0) Native.fcWork(work, false, 0);
+        if (active || workers > 0) Native.fcWork(work, 0, 0);
+        load.reset();
+        hints = 0;
         active = false;
         workers = 0;
         placement.reset();
@@ -253,7 +257,7 @@ final class Overlay {
         boolean fresh = enabled && Native.fps(rate);
         if (enabled) {
             int previousMask = placement.mask();
-            int count = Native.fcWork(work, menu && performance.limit() == 30, previousMask);
+            int count = Native.fcWork(work, hints, previousMask);
             performance.scene.observe(now, work);
             boolean detected = performance.scene.menu();
             if (!active || detected != menu) forceSample = true;
@@ -264,7 +268,14 @@ final class Overlay {
             placement.sample(now, performance.limit(), assist,
                     fresh ? rate[0] : Float.NaN, fresh ? rate[5] : -1, work, count);
             int mask = placement.mask();
-            if (mask != previousMask) count = Native.fcWork(work, menu && performance.limit() == 30, mask);
+            int next = load.sample(now, work[0], performance.limit(), menu,
+                    foreground && fresh && mask == 0 && count >= 0 && saved == lastSaved,
+                    rate[0], rate[5], placement.recordMs);
+            if (next != hints || mask != previousMask) count = Native.fcWork(work, next, mask);
+            if (next != hints) {
+                hints = next;
+                Native.note("[fc-load] hints=" + hints + " cap=" + performance.limit());
+            }
             if (workers != count || mask != previousMask) {
                 workers = count;
                 Native.note(String.format(Locale.ROOT, "[fc-workers] placed=%d reason=%s cpuLimit=%.2f fps=%.1f record_ms=%.1f cpu_ms=%.1f gpu_ms=%.1f draws=%d enc_wait_ms=%.1f mask=%d",

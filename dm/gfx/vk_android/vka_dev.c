@@ -1195,7 +1195,7 @@ void vka_floor_span(uint64_t frame, uint64_t ns) {           // the completion t
 uint64_t vka_floor_span_of(uint64_t frame) { unsigned k = frame % FSPAN; return atomic_load(&g_fspan_f[k]) == frame ? atomic_load(&g_fspan[k]) : 0; }   // 0 = not in (vka_perf.c DM_VK_ADPF_SPAN)
 static int cmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 static int g_kg_host;   // KGSL host DCVS: only "highest" (1) or default governor (0)   // PEANUTS: #506
-_Atomic int vka_fc_menu;   // the FC launcher sets this only while running a 30 fps menu
+_Atomic int vka_fc_hints;   // FcLoad: 1 = menu, 2 = sustained light play
 static int floor_auto(int top, uint64_t f) {
     static int cur = -1; static uint64_t last_f, changed_f;
     if (cur < 0 || cur > top) cur = top;
@@ -1219,8 +1219,12 @@ static int floor_auto(int top, uint64_t f) {
     // A failed drop in a match can otherwise keep the highest clock requested
     // for up to 4,800 frames in a light menu. Re-test after two seconds there.
     // Leave the normal over-budget boost and the player's clock ceiling intact.
-    if (host_bin && atomic_load_explicit(&vka_fc_menu, memory_order_relaxed) && per >= 33.0) {
-        if (hold_until > f + 60) hold_until = f + 60;
+    int hints = atomic_load_explicit(&vka_fc_hints, memory_order_relaxed);
+    int menu = (hints & 1) && per >= 33.0;
+    int light = (hints & 2) && per >= 21.0 && p90 < per * .70;
+    if (host_bin && (menu || light)) {
+        uint64_t retry = f + (menu ? 60 : 120);
+        if (hold_until > retry) hold_until = retry;
         if (backoff > 300) backoff = 300;
     }
     int step = host_bin ? top : 25;   // PEANUTS: #506

@@ -587,7 +587,12 @@ void vka_enc_start(VkCommandBuffer cb) {
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
     g_compact = VKA_ENV("DM_VK_ENC_COMPACT", 0);
     { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
-    { int us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
+    // Each VKA_ENV site caches its default. Preserve explicit live overrides.
+    extern _Atomic int vka_fc_hints;
+    int hints = atomic_load_explicit(&vka_fc_hints, memory_order_relaxed);
+    { int us = (hints & 1) ? VKA_ENV("DM_VK_ENC_SPIN", 0) :
+               (hints & 2) ? VKA_ENV("DM_VK_ENC_SPIN", 50) : VKA_ENV("DM_VK_ENC_SPIN", 200);
+       atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
     atomic_store(&g_ecb, cb);
 }
@@ -609,11 +614,11 @@ int vka_enc_call(void (*fn)(const void *), const void *arg, size_t n) {
 void vka_enc_switch(VkCommandBuffer cb) { atomic_store(&g_ecb, cb); flush_pub(); }   // (the part's submit handed over at once)
 // Snapshot the same counters as vka_enc_pace, without resetting the log window,
 // queuing a GPU command, or copying back any pixels. Called twice a second in FC.
-void nxhost_fc_work(int64_t counts[6], int tids[2], int menu) {
-    extern _Atomic int vka_fc_menu;
+void nxhost_fc_work(int64_t counts[6], int tids[2], int hints) {
+    extern _Atomic int vka_fc_hints;
     uint64_t vka_frame(void);
     int vka_rec_tid(void);
-    atomic_store_explicit(&vka_fc_menu, menu, memory_order_relaxed);
+    atomic_store_explicit(&vka_fc_hints, hints, memory_order_relaxed);
     counts[0] = vka_frame();
     counts[1] = __atomic_load_n(&g_kn[E_vkCmdDispatch], __ATOMIC_RELAXED)
               + __atomic_load_n(&g_kn[E_vkCmdDispatchBase], __ATOMIC_RELAXED)

@@ -195,6 +195,14 @@ public final class FcPerformanceJvmTest {
     }
 
     public static void main(String[] args) {
+        FcLoad load = new FcLoad();
+        for (int i = 0; i <= 6; i++)
+            assert load.sample(i*500, i*20, 40, false, true, 40, 10, 12) == (i == 6 ? FcLoad.LIGHT : 0);
+        assert load.sample(3500, 134, 40, false, true, 40, 10, 12) == 0;
+        assert load.sample(4000, 154, 30, true, true, 30, 10, 12) == FcLoad.MENU;
+        assert load.sample(4500, 169, 30, true, false, 30, 10, 12) == 0;
+        for (int i = 0; i <= 8; i++)
+            assert load.sample(5000+i*500, 184+i*30, 60, false, true, 60, 6, 7) == 0;
         checkWorkers();
         checkHeavy();
         checkStalls();

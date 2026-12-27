@@ -4922,11 +4922,11 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
     (void)ntake;
     phase = tex_phase(1, phase);
     if (g_ngw) {
-        // The images whose content comes from their storage, by start address, searched for each done write (hundreds a frame, thousands of images). The live images with
-        // storage are kept sorted by address while none joins or leaves (g_live_gen; an image's storage address never changes): each submission with a done write sorted
-        // all of them again (DM_VK_GW_SORT_KEEP, live, default 1; 0: filtered and sorted at each, as before). Which of them take part (from_mem, gpu_owned, vpool, a dead
-        // pool can change) is checked at each use, and the scan's reach (maxsz) is the largest of those that take part, as before; images at one address keep an order qsort
-        // does not promise either way
+        // Storage address and length are fixed while an image is live. Cache
+        // the largest end address through each position so a large, distant
+        // image cannot extend every lookup. Check mutable ownership at use.
+        static uint64_t *ends; static int endcap;
+        const uint64_t *prefix = NULL;
         static vka_img **by; static int bycap, nall; static uint64_t by_gen = ~0ull; int nby = 0; uint64_t maxsz = 0, done = vka_done(); int k = 0, any = 0;
         g_gw_done = done;   // PEANUTS: what counts as done until the next prepare (vka_tex_gw_tbuf_pending)
         int keep = VKA_ENV("DM_VK_GW_SORT_KEEP", 1) != 0;
@@ -4935,8 +4935,27 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
         if (any) {
             if (bycap < g_nlive) { bycap = g_nlive + 256; by = realloc(by, (size_t)bycap * sizeof *by); by_gen = ~0ull; }
             if (keep) {
-                if (by_gen != g_live_gen) { nall = 0; for (int j = 0; j < g_nlive; j++) if (g_live[j]->mem) by[nall++] = g_live[j]; qsort(by, (size_t)nall, sizeof *by, img_by_mem); by_gen = g_live_gen; }
-                nby = nall; for (int j = 0; j < nby; j++) if (GW_TAKES(by[j]) && by[j]->L.size > maxsz) maxsz = by[j]->L.size;
+                if (by_gen != g_live_gen) {
+                    nall = 0;
+                    for (int j = 0; j < g_nlive; j++) if (g_live[j]->mem) by[nall++] = g_live[j];
+                    qsort(by, (size_t)nall, sizeof *by, img_by_mem);
+                    if (endcap < nall) {
+                        uint64_t *next = realloc(ends, (size_t)bycap * sizeof *ends);
+                        if (next) { ends = next; endcap = bycap; }
+                    }
+                    if (endcap >= nall) {
+                        uint64_t far = 0;
+                        for (int j = 0; j < nall; j++) {
+                            uint64_t end = (uint64_t)(uintptr_t)by[j]->mem + by[j]->L.size;
+                            if (end > far) far = end;
+                            ends[j] = far;
+                        }
+                    }
+                    by_gen = g_live_gen;
+                }
+                nby = nall;
+                if (endcap >= nall) prefix = ends;
+                else for (int j = 0; j < nby; j++) if (by[j]->L.size > maxsz) maxsz = by[j]->L.size;
             } else {
                 by_gen = ~0ull;
                 for (int j = 0; j < g_nlive; j++) { vka_img *im = g_live[j]; if (GW_TAKES(im)) { by[nby++] = im; if (im->L.size > maxsz) maxsz = im->L.size; } }
@@ -4954,7 +4973,7 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
             }
             int lo = 0, hi = nby;   // the first image starting at or after the write's end
             while (lo < hi) { int m = (lo + hi) / 2; if ((uint64_t)(uintptr_t)by[m]->mem < w->hi) lo = m + 1; else hi = m; }
-            for (int j = lo - 1; j >= 0 && (uint64_t)(uintptr_t)by[j]->mem + maxsz > w->lo; j--) {
+            for (int j = lo - 1; j >= 0 && (prefix ? prefix[j] : (uint64_t)(uintptr_t)by[j]->mem + maxsz) > w->lo; j--) {
                 vka_img *im = by[j]; uint64_t a = (uint64_t)(uintptr_t)im->mem;
                 if (w->lo >= a + im->L.size || im->gw_seen >= w->seq || im->gpu_owned) continue;
                 if (keep && !GW_TAKES(im)) continue;

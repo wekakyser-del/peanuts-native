@@ -95,7 +95,7 @@ final class Native {
      *  (0 off, 1 generating, 2 on and not generating, -1 unavailable), out[4] images per game frame, out[5] GPU ms a game frame (-1: none). False when stale (no present for 2.5 s) or not in this host. */
     static native boolean fps(float[] out);
     // Worker mask bits: 1 replay, 2 encoder. Zero restores both.
-    static native int fcWork(long[] counts, boolean menu, int mask);
+    static native int fcWork(long[] counts, int hints, int mask);
 
     /** The overlay's block for the present to draw into the game's images (nxhost_overlay_set): slot 0 top left (the build tag), 1 top right (the frame rate and the other items);
      *  px a direct buffer with an ARGB_8888 bitmap's pixels (stride bytes a row), null to empty the slot. False: the present does not draw it, the launcher's views show it */

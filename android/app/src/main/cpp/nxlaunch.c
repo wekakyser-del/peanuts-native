@@ -635,11 +635,11 @@ static int fc_place(int tids[2], int mask) {
     }
     return active;
 }
-JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_fcWork(JNIEnv *env, jclass cls, jlongArray out, jboolean menu, jint mask) {
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_fcWork(JNIEnv *env, jclass cls, jlongArray out, jint hints, jint mask) {
     (void)cls;
     if (!nxhost_fc_work || !out || (*env)->GetArrayLength(env, out) < 8) return -1;
     int64_t counts[8] = {0}; int tids[2];
-    nxhost_fc_work(counts, tids, menu);
+    nxhost_fc_work(counts, tids, hints);
     if (nxhost_fc_pressure) nxhost_fc_pressure(counts + 6);
     jlong snapshot[8];
     for (int i = 0; i < 8; ++i) snapshot[i] = counts[i];
