@@ -123,6 +123,25 @@ public final class FcPerformanceJvmTest {
         }
     }
 
+    private static void checkStalls() {
+        Trial t = new Trial();
+        for (int i = 0; i < 3; i++) {
+            t.work[6] += 416 * 7;
+            assert t.tick(true, 40, 13, 7, 58, 24, 11, 0) == (i == 2);
+        }
+        assert t.workers.mask() == 1 && t.workers.reason.equals("stall");
+        assert !t.tick(false, 40, 13, 7, 58, 24, 11, 1);
+        t = new Trial();
+        for (int i = 0; i < 3; i++) {
+            t.work[7] += 100000000L;
+            assert !t.tick(true, 40, 13, 7, 58, 24, 11, 0);
+        }
+        t.workers.reset();
+        assert !t.tick(true, 40, 13, 7, 58, 24, 11, 0);
+        assert !t.tick(true, 40, 13, 7, 58, 24, 11, 0);
+        assert !t.tick(true, 40, 40, 20, 10, 8, 11, 0);
+    }
+
     private static void checkHeavy() {
         Trial t = new Trial();
         for (int i = 0; i < 3; i++) {
@@ -178,6 +197,7 @@ public final class FcPerformanceJvmTest {
     public static void main(String[] args) {
         checkWorkers();
         checkHeavy();
+        checkStalls();
         scenes();
         limits();
         new FcPerformanceJvmTest().run();

@@ -4833,10 +4833,23 @@ static void reup_print(void) {
     }
     for (int i = 0; i < g_nlive; i++) { g_live[i]->dg_n = g_live[i]->dg_same = 0; g_live[i]->dg_bytes = 0; }
 }
+// Phase boundaries only. Keep scheduling delays separate in the pace line.
+static _Atomic uint64_t g_tex_phase[4];
+void vka_tex_phase_totals(uint64_t out[4]) {
+    for (int i = 0; i < 4; ++i) out[i] = atomic_load_explicit(&g_tex_phase[i], memory_order_relaxed);
+}
+static inline uint64_t tex_phase(int i, uint64_t since) {
+    uint64_t end = now_ns();
+    atomic_fetch_add_explicit(&g_tex_phase[i], end - since, memory_order_relaxed);
+    return end;
+}
+
 void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image retirement covers the recording submission
     bindless_init();
     nvn_pool_use(1);   // the re-uploads below read guest storage: no pool is finalized (and unmapped) under them. Taken before g_tmu, as write_tex does
+    uint64_t phase = now_ns();
     pthread_mutex_lock(&g_tmu);
+    phase = tex_phase(0, phase);
     g_recorded_fence = vto_retire_fence(g_recorded_fence, fence);   // PEANUTS: before draining writes or releasing the table lock; never move back on another queue
     pfb_consume_locked();   // the texture IDs read through the pool in submissions done: their images stamped used, null slots written again with their images ("Texture pool reads")
     vka_tex_prune_locked();   // (the limit measured again every 60 frames; nothing to do under it)
@@ -4907,6 +4920,7 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
     if (vka_nan_on()) { for (int i = 0; i < g_ngw; i++) if (g_gw[i].fence && g_gw[i].fence <= vka_done()) kinds[g_gw[i].kind]++;
         if (nprep % 600 == 0) VLOG("NaN scan: GPU writes into guest memory done so far: %llu copies, %llu fills, %llu inline updates, %llu stores / texture → buffer copies (%llu pages from raw global memory logs, %llu logs full, %llu without a log); textures re-uploaded after them %llu", (unsigned long long)kinds[0], (unsigned long long)kinds[1], (unsigned long long)kinds[2], (unsigned long long)kinds[3], (unsigned long long)g_gml_pages, (unsigned long long)g_gml_full, (unsigned long long)g_gml_none, (unsigned long long)g_gw_late); }
     (void)ntake;
+    phase = tex_phase(1, phase);
     if (g_ngw) {
         // The images whose content comes from their storage, by start address, searched for each done write (hundreds a frame, thousands of images). The live images with
         // storage are kept sorted by address while none joins or leaves (g_live_gen; an image's storage address never changes): each submission with a done write sorted
@@ -4929,9 +4943,15 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
                 qsort(by, (size_t)nby, sizeof *by, img_by_mem);
             }
         }
-        for (int i = 0; i < g_ngw; i++) {
+        // No retired writes means the indexes built at insertion are current.
+        // Preserve the original queue, including entries with no fence yet.
+        for (int i = 0; any && i < g_ngw; i++) {
             gw_t *w = &g_gw[i];
-            if (!w->fence || w->fence > done) { g_gw[k++] = *w; continue; }
+            if (!w->fence || w->fence > done) {
+                if (k != i) g_gw[k] = *w;
+                k++;
+                continue;
+            }
             int lo = 0, hi = nby;   // the first image starting at or after the write's end
             while (lo < hi) { int m = (lo + hi) / 2; if ((uint64_t)(uintptr_t)by[m]->mem < w->hi) lo = m + 1; else hi = m; }
             for (int j = lo - 1; j >= 0 && (uint64_t)(uintptr_t)by[j]->mem + maxsz > w->lo; j--) {
@@ -4948,15 +4968,19 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
             free(w->data);
         }
         #undef GW_TAKES
-        if (k != g_ngw) { g_ngw = k; for (int x = 0; x < GWIX_N; x++) vksx_clear(&g_gwix[x]); gwix_index_from(0); }   // PEANUTS: (gwix)
-        // PEANUTS: rebuild chunk bloom filters from remaining pending writes
-        gwf_clear(&g_gwf); gwf_clear(&g_gwtbf);
-        for (int i = 0; i < g_ngw; i++) {
-            gwf_add(&g_gwf, g_gw[i].lo, g_gw[i].hi);
-            if (g_gw[i].kind == GW_OPAQUE && g_gw[i].value) gwf_add(&g_gwtbf, g_gw[i].lo, g_gw[i].hi);
+        if (any) {
+            g_ngw = k;
+            for (int x = 0; x < GWIX_N; x++) vksx_clear(&g_gwix[x]);
+            gwix_index_from(0);
+            gwf_clear(&g_gwf); gwf_clear(&g_gwtbf);
+            for (int i = 0; i < g_ngw; i++) {
+                gwf_add(&g_gwf, g_gw[i].lo, g_gw[i].hi);
+                if (g_gw[i].kind == GW_OPAQUE && g_gw[i].value) gwf_add(&g_gwtbf, g_gw[i].lo, g_gw[i].hi);
+            }
+            atomic_store_explicit(&g_ngw_atom, g_ngw, memory_order_release);
         }
-        atomic_store_explicit(&g_ngw_atom, g_ngw, memory_order_release);   // PEANUTS
     }
+    phase = tex_phase(2, phase);
     // Tracked images whose pages the CPU wrote since their last upload (a write to a protected page moves the dirty clock, so nothing is scanned while it stands still)
     // Sparse pools' textures also when a mapping request came since (the page table's generation moved)
     // Video pictures: the scan below runs when a picture was written into a video pool or a pool came or went since the last one (before 2026-11-10 every live image
@@ -5035,6 +5059,7 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
             if (g_reup++ < 8) VLOG("texture serial %llu %ux%u format %#x flags %#x target %d: its storage changed, re-uploaded", (unsigned long long)im->serial, im->w, im->h, im->d.format, im->d.flags, im->d.target);
         }
     }
+    tex_phase(3, phase);
     reup_print();   // PEANUTS: DM_VK_REUP_LOG
     { void nvn_dirty_fault_sites_tick(void); nvn_dirty_fault_sites_tick(); }   // PEANUTS: DM_DIRTY_FAULT_SITES (nvn_dirty.c)
     nvn_pool_use(0);   // (write_tex takes it again for each ID, after letting g_tmu go: never twice on one thread)

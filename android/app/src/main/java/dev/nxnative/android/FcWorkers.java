@@ -6,7 +6,7 @@ package dev.nxnative.android;
 final class FcWorkers {
     private long last = -1, frames, wall, cpu, started, retry;
     private long draws, encoderWait;
-    private int cap, misses, heavyMisses, recovered, samples;
+    private int cap, misses, heavyMisses, stalled, recovered, samples;
     private boolean replayOnly;
     int drawsPerFrame;
     float encoderWaitMs;
@@ -21,7 +21,7 @@ final class FcWorkers {
     void reset() {
         last = -1;
         retry = 0;
-        misses = heavyMisses = recovered = 0;
+        misses = heavyMisses = stalled = recovered = 0;
         placed = false;
     }
 
@@ -29,7 +29,7 @@ final class FcWorkers {
         if (placed) retry = now + wait;
         reason = why;
         placed = false;
-        misses = heavyMisses = recovered = 0;
+        misses = heavyMisses = stalled = recovered = 0;
         return false;
     }
 
@@ -62,19 +62,26 @@ final class FcWorkers {
                     && encoderWaitMs < budget * .10f && gpuMs >= 0;
             boolean slow = fps < limit * (heavy ? .94f : .90f) && n * 1000f < dt * limit * .93f;
             boolean pressure = cpuMs >= budget * .65f || gap >= budget * .12f;
-            if (now < retry || !slow || !pressure) { misses = heavyMisses = 0; return false; }
+            if (now < retry || !slow || !pressure) { misses = heavyMisses = stalled = 0; return false; }
             if (misses == 0) sum = 0;
             sum += fps;
             heavyMisses = heavy ? heavyMisses + 1 : 0;
-            if (++misses < 3 && heavyMisses < 2) return false;
+            // Some long stalls occur with normal draw counts and a mostly
+            // idle GPU. Give replay first access to the fast pool while the
+            // encoder remains free to use any CPU allowed by Android.
+            boolean starved = fps < limit * .75f && recordMs >= budget && gap >= budget * .25f
+                    && encoderWaitMs < budget * .10f && gpuMs >= 0 && gpuMs < budget * .75f;
+            stalled = starved ? stalled + 1 : 0;
+            if (++misses < 3 && heavyMisses < 2 && stalled < 2) return false;
+            boolean rescue = stalled >= 2;
             // A sustained burst can start half a second earlier. Keep the
             // encoder free to run outside the replay worker's cluster.
-            replayOnly = heavyMisses >= 2;
+            replayOnly = rescue || heavyMisses >= 2;
             before = sum / misses;
             started = now;
             sum = 0;
-            samples = misses = heavyMisses = recovered = 0;
-            reason = replayOnly ? "heavy" : "trial";
+            samples = misses = heavyMisses = stalled = recovered = 0;
+            reason = rescue ? "stall" : replayOnly ? "heavy" : "trial";
             placed = true;
             return true;
         }

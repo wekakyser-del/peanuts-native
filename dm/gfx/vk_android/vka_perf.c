@@ -263,6 +263,16 @@ static void pace_cost(uint64_t f, double nf, uint64_t draws, double rec_ms) {
                  "encoder calls ms (count): %s; %s", (unsigned long long)f, rec_ms, dms, pms, bms, sms, jms, ims, bms - sms - jms, cms, (ce - ce0) / 1e6 / nf, (cu - cu0) / 1e6 / nf, (cs - cs0) / 1e6 / nf,
                  rec_ms - dms - pms - bms - cms, (qn - qn0) / nf, (ql - ql0) / 1e6 / nf, (qc - qc0) / 1e6 / nf,
                  (qh[0] - qh0[0] + qh[1] - qh0[1]) / 1e6 / nf, (qh[0] - qh0[0]) / 1e6 / nf, (qh[1] - qh0[1]) / 1e6 / nf, (qh[2] - qh0[2]) / 1e6 / nf, rs, es, ep[0] ? ep : "none", dp[0] ? dp : "no draws timed");
+    static uint64_t prev_tex[4];
+    uint64_t tex[4]; double phase_ms[4] = {0};
+    vka_tex_phase_totals(tex);
+    for (int i = 0; i < 4; ++i) {
+        if (nf) phase_ms[i] = (tex[i] - prev_tex[i]) / 1e6 / nf;
+        prev_tex[i] = tex[i];
+    }
+    if (nf) VLOG("[texture-cost] frame=%llu lock_ms=%.3f registry_upload_ms=%.3f gpu_writes_ms=%.3f tracked_ms=%.3f replay_sched_wait_ms=%.3f",
+                 (unsigned long long)f, phase_ms[0], phase_ms[1], phase_ms[2], phase_ms[3],
+                 rok && !rfirst ? rd.wait_ns / 1e6 / nf : -1.0);
     rtid = rt; etid = et; if (rok) r0 = r1; if (eok) e0 = e1; b0 = bg; p0 = pr; c0 = cm; sl0 = sl; jn0 = jn; ji0 = ji; ce0 = ce; cu0 = cu; cs0 = cs; ql0 = ql; qc0 = qc; qn0 = qn; for (int i = 0; i < 4; i++) qh0[i] = qh[i];
 }
 static void pace_tick(double period_s) {
