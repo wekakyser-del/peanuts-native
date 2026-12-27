@@ -195,6 +195,20 @@ public final class FcPerformanceJvmTest {
     }
 
     public static void main(String[] args) {
+        assert FcPerformance.Mode.forCap(30) == null;
+        assert FcPerformance.Mode.forCap(-1) == null;
+        assert FcPerformance.Mode.forCap(60) == FcPerformance.Mode.PERFORMANCE;
+        assert FcPerformance.Mode.forCap(45) == FcPerformance.Mode.BALANCED;
+        assert FcPerformance.Mode.forCap(40) == FcPerformance.Mode.COOL;
+        for (FcPerformance.Mode mode : FcPerformance.Mode.values()) {
+            FcPerformance p = new FcPerformance();
+            int cap = mode.fps;
+            assert p.sample(0, true, cap, cap + " 63 60", 35, 0, NONE, cap, 1, 9, true) == 30;
+            assert p.selection(30) == cap;
+            assert p.sample(500, true, cap, "30 63 60", 35, 0, NONE, 30, 1, 9, false) == cap;
+            assert p.sample(5500, true, cap, cap + " 63 60", 44, 0, NONE, cap, 1, 9, false) == 30;
+            assert p.selection(30) == cap;
+        }
         FcLoad load = new FcLoad();
         for (int i = 0; i <= 5; i++)
             assert load.sample(i*500, i*15, 40, false, true, 30, 25, 10, false) == 0;

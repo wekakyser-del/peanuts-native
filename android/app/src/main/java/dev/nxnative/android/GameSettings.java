@@ -203,11 +203,16 @@ final class GameSettings {
                     .toggle(a, Prefs.fcSustained(a, id), (b, on) -> { Prefs.fcSustained(a, id, on); again.run(); })
                     .says("Up to 0.75x. Auto 30 fps in menus, selected cap in matches when cool. Tap the FPS button to switch. Hold for Auto. Applies at next start.",
                             "Saved resolution and original 45 fps heat protection. Applies at next start."));
-            if (Prefs.fcSustained(a, id))
+            if (Prefs.fcSustained(a, id) && !Prefs.limited(id) && !Prefs.ownRate(a, id)) {
+                FcPerformance.Mode mode = FcPerformance.Mode.forCap(Prefs.fpsCap(a, id));
+                picture.add(new Ui.Setting(a, "⏱️", "Match mode", v -> matchMode(a, g, again))
+                        .value(mode == null ? capLabel(a, id) : mode.label)
+                        .note("Sets the frame rate cap for matches. Menus use 30 fps. Heat protection can lower the cap.").chevron(a));
                 picture.add(new Ui.Setting(a, "🎨", "Adaptive SGSR", null)
                         .toggle(a, Prefs.fcAdaptive(a, id), (b, on) -> Prefs.fcAdaptive(a, id, on))
                         .says("During sustained GPU overload, use a softer bilinear output for up to 10 seconds. Requires SGSR 1.",
                                 "Keep the selected upscaler throughout the match."));
+            }
         }
         { Ui.Setting rs = ResScale.row(a, g, again); if (rs != null) picture.add(rs); }   // PEANUTS: Resolution scale (the host's DM_RES_SCALE)
         if (prof != null && prof.renderCfg()) renderRows(a, g, prof, picture, again);   // Resolution, Upscaling quality, Graphics quality instead of Resolution (a render_cfg row)
@@ -852,6 +857,28 @@ final class GameSettings {
                 View v = super.getView(position, convert, parent); v.setEnabled(enabled[position]); v.setAlpha(enabled[position] ? 1f : 0.4f); return v;
             }
         };
+    }
+
+    private static void matchMode(MainActivity a, Game g, Runnable done) {
+        FcPerformance.Mode[] modes = FcPerformance.Mode.values();
+        int[] offered = Prefs.offeredCaps(a, g.titleId);
+        int current = Prefs.fpsCap(a, g.titleId), checked = -1;
+        String[] labels = new String[modes.length];
+        boolean[] enabled = new boolean[modes.length];
+        for (int i = 0; i < modes.length; i++) {
+            FcPerformance.Mode mode = modes[i];
+            enabled[i] = FrameRateCaps.contains(offered, mode.fps);
+            labels[i] = mode.label + (!enabled[i] ? " (unavailable)" :
+                    mode == FcPerformance.Mode.BALANCED ? " (recommended)" : "");
+            if (current == mode.fps && enabled[i]) checked = i;
+        }
+        new PadFocus.Builder(a).setTitle("Match mode · " + g.name)
+                .setSingleChoiceItems(capItems(a, labels, enabled), checked, (dialog, which) -> {
+                    if (!enabled[which]) return;
+                    Prefs.fpsCap(a, g.titleId, modes[which].fps);
+                    dialog.dismiss();
+                    done.run();
+                }).setNegativeButton("Cancel", null).show();
     }
 
     private static void cap(MainActivity a, Game g, Runnable done) {

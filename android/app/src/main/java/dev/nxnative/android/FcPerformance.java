@@ -3,6 +3,23 @@ package dev.nxnative.android;
 /** FC 27 only. Keep the thermal ceiling independent of the temporary menu limit.
  * All samples and manual selections run on the activity thread. */
 final class FcPerformance {
+    // Reuse the existing per-game cap so live changes and the settings page
+    // cannot disagree. Opening the page never writes the recommended cap.
+    enum Mode {
+        PERFORMANCE(60, "Performance"), BALANCED(45, "Balanced"), COOL(40, "Cool");
+
+        final int fps;
+        final String label;
+        Mode(int fps, String name) {
+            this.fps = fps;
+            this.label = name + " · " + fps + " fps";
+        }
+        static Mode forCap(int cap) {
+            for (Mode mode : values()) if (mode.fps == cap) return mode;
+            return null;
+        }
+    }
+
     private static final int[] STEPS = {30, 40, 45, 60};
     private int selected, applied, heat, pending;
     private long last, since;

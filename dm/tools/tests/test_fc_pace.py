@@ -1,0 +1,35 @@
+"""Capture the denominator, cap changes and matching of per-frame diagnostics."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import unittest
+
+spec = spec_from_file_location('fc_pace', Path(__file__).resolve().parents[1] / 'fc_pace.py')
+fc = module_from_spec(spec)
+spec.loader.exec_module(fc)
+
+
+class Pace(unittest.TestCase):
+    def test_match_by_cap(self):
+        def pace(frame, fps):
+            return f'pace up to frame {frame} (5.0 s): interval 1 100 %; {fps} fps; GPU busy p50/p90 9/12 ms'
+
+        meta, samples = fc.analyze([
+            'env DM_RES_SCALE=0.75', 'settings: Upscaler sgsr1 (yours)',
+            '[fc-mode] scene=play target=40 battery=36.0C', pace(100, 15),
+            '[fc-mode] scene=menu target=30', pace(200, 20),
+            '[fc-mode] scene=play target=40', pace(300, 20),
+            'pace cost up to frame 300, texture prepare 4.2 ms, waited for a core 2.3 ms',
+            '[texture-cost] frame=300 gpu_writes_ms=1.5', '[texture-cost] frame=301 gpu_writes_ms=5.5',
+            '[fc-present] linear_trial=1', pace(400, 25),
+            '[fc-mode] scene=play target=45', pace(500, 44),
+            '[fc-temp] battery=41.5C charging=no'
+        ], .1)
+        self.assertEqual(set(samples), {'40', '45'})
+        self.assertEqual(len(samples['40']), 2)
+        self.assertEqual(samples['40'][0]['gpu_writes_ms'], 1.5)
+        self.assertEqual(samples['40'][0]['wait'], 2.3)
+        self.assertIn('1 (50.00%)', fc.describe(samples['40']))
+        self.assertEqual(meta['peak_C'], 41.5)
+        self.assertEqual(meta['trials'], 1)
+        self.assertEqual(meta['scale'], '0.75')
+        self.assertEqual(meta['upscaler'], 'sgsr1')
