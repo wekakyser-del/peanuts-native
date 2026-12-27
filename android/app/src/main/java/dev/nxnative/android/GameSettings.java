@@ -203,6 +203,11 @@ final class GameSettings {
                     .toggle(a, Prefs.fcSustained(a, id), (b, on) -> { Prefs.fcSustained(a, id, on); again.run(); })
                     .says("Up to 0.75x. Auto 30 fps in menus, selected cap in matches when cool. Tap the FPS button to switch. Hold for Auto. Applies at next start.",
                             "Saved resolution and original 45 fps heat protection. Applies at next start."));
+            if (Prefs.fcSustained(a, id))
+                picture.add(new Ui.Setting(a, "🎨", "Adaptive SGSR", null)
+                        .toggle(a, Prefs.fcAdaptive(a, id), (b, on) -> Prefs.fcAdaptive(a, id, on))
+                        .says("During sustained GPU overload, use a softer bilinear output for up to 10 seconds. Requires SGSR 1.",
+                                "Keep the selected upscaler throughout the match."));
         }
         { Ui.Setting rs = ResScale.row(a, g, again); if (rs != null) picture.add(rs); }   // PEANUTS: Resolution scale (the host's DM_RES_SCALE)
         if (prof != null && prof.renderCfg()) renderRows(a, g, prof, picture, again);   // Resolution, Upscaling quality, Graphics quality instead of Resolution (a render_cfg row)

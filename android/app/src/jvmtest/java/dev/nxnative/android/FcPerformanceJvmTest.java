@@ -196,13 +196,29 @@ public final class FcPerformanceJvmTest {
 
     public static void main(String[] args) {
         FcLoad load = new FcLoad();
+        for (int i = 0; i <= 5; i++)
+            assert load.sample(i*500, i*15, 40, false, true, 30, 25, 10, false) == 0;
+        for (int i = 6; i <= 9; i++)
+            assert load.sample(i*500, i*15, 40, false, true, 30, 12, 28, true) == 0;
+        for (int i = 10; i <= 12; i++)
+            assert load.sample(i*500, i*15, 40, false, true, 30, 25, 10, true) == (i == 12 ? FcLoad.LINEAR : 0);
+        for (int i = 1; i <= 8; i++)
+            assert load.sample(6000+i*500, 180+i*20, 40, false, true, 40, 16, 10, true) == (i < 8 ? FcLoad.LINEAR : 0);
+        for (int i = 1; i <= 62; i++)
+            assert load.sample(10000+i*500, 340+i*15, 40, false, true, 30, 25, 10, true)
+                    == (i >= 42 && i < 62 ? FcLoad.LINEAR : 0);
+        load.reset();
+        for (int i = 0; i <= 3; i++)
+            assert load.sample(i*500, i*15, 40, false, true, 30, 25, 10, true) == (i == 3 ? FcLoad.LINEAR : 0);
+        assert load.sample(2000, 60, 30, true, true, 30, 25, 10, true) == FcLoad.MENU;
+        load.reset();
         for (int i = 0; i <= 6; i++)
-            assert load.sample(i*500, i*20, 40, false, true, 40, 10, 12) == (i == 6 ? FcLoad.LIGHT : 0);
-        assert load.sample(3500, 134, 40, false, true, 40, 10, 12) == 0;
-        assert load.sample(4000, 154, 30, true, true, 30, 10, 12) == FcLoad.MENU;
-        assert load.sample(4500, 169, 30, true, false, 30, 10, 12) == 0;
+            assert load.sample(i*500, i*20, 40, false, true, 40, 10, 12, false) == (i == 6 ? FcLoad.LIGHT : 0);
+        assert load.sample(3500, 134, 40, false, true, 40, 10, 12, false) == 0;
+        assert load.sample(4000, 154, 30, true, true, 30, 10, 12, false) == FcLoad.MENU;
+        assert load.sample(4500, 169, 30, true, false, 30, 10, 12, false) == 0;
         for (int i = 0; i <= 8; i++)
-            assert load.sample(5000+i*500, 184+i*30, 60, false, true, 60, 6, 7) == 0;
+            assert load.sample(5000+i*500, 184+i*30, 60, false, true, 60, 6, 7, false) == 0;
         checkWorkers();
         checkHeavy();
         checkStalls();

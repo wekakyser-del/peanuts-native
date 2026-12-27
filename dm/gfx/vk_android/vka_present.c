@@ -1013,6 +1013,22 @@ static int present_one(const pq_item *it) {
                && (dw > cw || dh > ch) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) && g_sview[idx];
     if (!crt && sgsr_wanted() && im && !sgsr && (dw > cw || dh > ch) && !g_sgsr_failed) { static int told; if (!told++) VLOG("SGSR 1 wanted but not used: picture %dx%d -> %dx%d, usage %#x, linear filter %d, attachment view %d", cw, ch, dw, dh,
                                                                                 (unsigned)im->usage, (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0, g_sview[idx] != VK_NULL_HANDLE); }
+    // Keep the same swapchain, views, extent and image lifetimes. SGSR's
+    // eligibility already requires linear sampling. Only bypass it where the
+    // ordinary linear path can actually show the picture.
+    extern _Atomic int vka_fc_hints;
+    static int was_linear;
+    static uint64_t trial_end;
+    if (!(atomic_load_explicit(&vka_fc_hints, memory_order_relaxed) & 4)) trial_end = 0;
+    else if (!trial_end) trial_end = t0 + 10000000000ull;
+    int linear_trial = sgsr && !fsr && t0 < trial_end
+                       && !VKA_ENV("DM_VK_PRESENT_NEAREST", 0)
+                       && (blit > 0 || rot_rotates(g_pre) || vka_swap_rb() || (ownfmt && g_sview[idx]));
+    if (linear_trial) sgsr = 0;
+    if (linear_trial != was_linear) {
+        was_linear = linear_trial;
+        VLOG("[fc-present] linear_trial=%d", linear_trial);
+    }
     if (crt && crt_ready(g_swap_fmt) && crt_copy(cb, k, idx, im, cx, cy, cw, ch, dx, dy, dw, dh)) {
         blit = -1;
     } else if (sgsr && sgsr_ready(g_swap_fmt) && sgsr_copy(cb, k, idx, im, cx, cy, cw, ch, dx, dy, dw, dh)) {   // PEANUTS end
