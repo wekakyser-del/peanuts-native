@@ -5,18 +5,23 @@ package dev.nxnative.android;
  * blocking, so only keep a placement when frame delivery improves. */
 final class FcWorkers {
     private long last = -1, frames, wall, cpu, started, retry;
-    private int cap, misses, recovered, samples;
+    private long draws, encoderWait;
+    private int cap, misses, heavyMisses, recovered, samples;
+    private boolean replayOnly;
+    int drawsPerFrame;
+    float encoderWaitMs;
     private float before, sum;
     private boolean placed;
     float recordMs, cpuMs;
     String reason = "idle";
 
     boolean placed() { return placed; }
+    int mask() { return !placed ? 0 : replayOnly ? 1 : 3; }
 
     void reset() {
         last = -1;
         retry = 0;
-        misses = recovered = 0;
+        misses = heavyMisses = recovered = 0;
         placed = false;
     }
 
@@ -24,37 +29,52 @@ final class FcWorkers {
         if (placed) retry = now + wait;
         reason = why;
         placed = false;
-        misses = recovered = 0;
+        misses = heavyMisses = recovered = 0;
         return false;
     }
 
     boolean sample(long now, int limit, boolean allowed, float fps, float gpuMs, long[] w, int count) {
         long dt = now - last, n = w[0] - frames, rec = w[4] - wall, busy = w[5] - cpu;
+        long commands = w[6] - draws, waiting = w[7] - encoderWait;
+        draws = w[6]; encoderWait = w[7];
+        drawsPerFrame = n > 0 ? (int) (commands / n) : 0;
+        encoderWaitMs = n > 0 ? waiting / (n * 1e6f) : 0;
         boolean changed = last < 0 || limit != cap || dt < 200 || dt > 1500;
         last = now; cap = limit;
         frames = w[0]; wall = w[4]; cpu = w[5];
         recordMs = n > 0 ? rec / (n * 1e6f) : 0;
         cpuMs = n > 0 ? busy / (n * 1e6f) : 0;
-        if (!allowed || limit <= 30 || changed || !(fps > 0) || n < 4 || rec <= 0 || busy <= 0)
+        if (!allowed || limit <= 30 || changed || !(fps > 0) || n < 4 || rec <= 0 || busy <= 0 || commands < 0 || waiting < 0)
             return release(now, "reset", 2000);
         if (placed && count <= 0) return release(now, "unavailable", 30000);
         float budget = 1000f / limit;
-        if (gpuMs >= budget * .95f && gpuMs >= recordMs * .90f)
-            return release(now, "gpu", 5000);
+        // Transient mixed load caused repeated placement changes on the
+        // same camera cut. Wait for GPU headroom before trying again.
+        if (gpuMs >= budget * .95f)
+            return release(now, "gpu", 15000);
         if (!placed) {
             // Require both observed frame progress and the HUD to show a drop.
             // After leaving a 30 fps menu the HUD can lag behind the new cap.
-            boolean slow = fps < limit * .90f && n * 1000f < dt * limit * .93f;
-            boolean pressure = cpuMs >= budget * .65f || recordMs - cpuMs >= budget * .12f;
-            if (now < retry || !slow || !pressure) { misses = 0; return false; }
+            // Waits for the encoder are part of recording time. Exclude them
+            // before inferring possible scheduling pressure on replay.
+            float gap = recordMs - cpuMs - encoderWaitMs;
+            boolean heavy = drawsPerFrame >= 800 && recordMs >= budget * .70f
+                    && encoderWaitMs < budget * .10f && gpuMs >= 0;
+            boolean slow = fps < limit * (heavy ? .94f : .90f) && n * 1000f < dt * limit * .93f;
+            boolean pressure = cpuMs >= budget * .65f || gap >= budget * .12f;
+            if (now < retry || !slow || !pressure) { misses = heavyMisses = 0; return false; }
             if (misses == 0) sum = 0;
             sum += fps;
-            if (++misses < 3) return false;
+            heavyMisses = heavy ? heavyMisses + 1 : 0;
+            if (++misses < 3 && heavyMisses < 2) return false;
+            // A sustained burst can start half a second earlier. Keep the
+            // encoder free to run outside the replay worker's cluster.
+            replayOnly = heavyMisses >= 2;
             before = sum / misses;
             started = now;
             sum = 0;
-            samples = misses = recovered = 0;
-            reason = "trial";
+            samples = misses = heavyMisses = recovered = 0;
+            reason = replayOnly ? "heavy" : "trial";
             placed = true;
             return true;
         }

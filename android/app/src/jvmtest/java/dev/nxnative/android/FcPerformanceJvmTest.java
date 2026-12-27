@@ -108,7 +108,7 @@ public final class FcPerformanceJvmTest {
 
     private static final class Trial {
         final FcWorkers workers = new FcWorkers();
-        final long[] work = new long[6];
+        final long[] work = new long[8];
         long now;
         boolean tick(boolean allow, int cap, int fps, int frames, int recording, int cpu, int gpu, int count) {
             work[0] += frames;
@@ -121,6 +121,28 @@ public final class FcPerformanceJvmTest {
             assert !drop() && !drop() && !drop() && drop();
             assert workers.placed();
         }
+    }
+
+    private static void checkHeavy() {
+        Trial t = new Trial();
+        for (int i = 0; i < 3; i++) {
+            t.work[6] += 1442 * 16;
+            assert t.tick(true, 40, 32, 16, 21, 19, 22, 0) == (i == 2);
+        }
+        assert t.workers.mask() == 1 && t.workers.drawsPerFrame == 1442;
+        assert !t.tick(true, 40, 17, 9, 40, 27, 25, 1); // mixed pressure, GPU at budget
+        assert t.workers.mask() == 0 && t.workers.reason.equals("gpu");
+        for (int i = 0; i < 29; i++) assert !t.drop();
+        t = new Trial();
+        for (int i = 0; i < 8; i++) {
+            t.work[6] += 1500 * 12;
+            t.work[7] += 12 * 9000000L;
+            assert !t.tick(true, 40, 24, 12, 20, 10, 12, 0); // slow encoder
+        }
+        t = new Trial(); t.start();
+        assert t.workers.mask() == 3; // ordinary scene
+        t.work[6] = -1;
+        assert !t.drop() && t.workers.mask() == 0;
     }
 
     private static void checkWorkers() {
@@ -155,6 +177,7 @@ public final class FcPerformanceJvmTest {
 
     public static void main(String[] args) {
         checkWorkers();
+        checkHeavy();
         scenes();
         limits();
         new FcPerformanceJvmTest().run();

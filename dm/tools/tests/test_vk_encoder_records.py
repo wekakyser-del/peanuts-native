@@ -20,6 +20,7 @@ class EncoderRecords(unittest.TestCase):
         #include <vulkan/vulkan_core.h>
         ''' + src[src.index('#define ENC_FNS(X)'):src.index('static long fwait(')] + r'''
         static _Alignas(8) uint8_t storage[16384];
+        static struct { PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR; } vk;
         static size_t used;
         static int syncs;
         static uint64_t g_n_total;
@@ -32,7 +33,7 @@ class EncoderRecords(unittest.TestCase):
         }
         static void rec_done(size_t n) { used = n; }
         ''' + src[src.index('// ---------- The records:'):src.index('void vka_perf_thread(int nice);')] + r'''
-        static int flags, calls;
+        static int flags, calls, direct;
         static void vertex(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBuffer *b,
                 const VkDeviceSize *o, const VkDeviceSize *s, const VkDeviceSize *t) {
             assert(cb == g_ecb && first == 4 && n == 3 && !!s == (flags & 1) && !!t == (flags >> 1));
@@ -45,7 +46,7 @@ class EncoderRecords(unittest.TestCase):
         }
         static void push(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set,
                 uint32_t n, const VkWriteDescriptorSet *w) {
-            assert(cb == g_ecb && bp == VK_PIPELINE_BIND_POINT_GRAPHICS && (uintptr_t)l == 9 && set == 2 && n == 3);
+            assert(cb == g_ecb && bp == VK_PIPELINE_BIND_POINT_GRAPHICS && (uintptr_t)l == 9 && set == (direct ? 0 : 2) && n == 3);
             for (int i=0; i<3; ++i) {
                 assert(w[i].sType == VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET && !w[i].dstSet);
                 assert(w[i].dstBinding == 100+i && w[i].dstArrayElement == 7);
@@ -86,6 +87,26 @@ class EncoderRecords(unittest.TestCase):
                 w[2].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER; w[2].pTexelBufferView=&v;
                 if (flags==2) w[0].descriptorCount=2;
                 if (flags==3) w[0].pNext=&i;
+                if (flags == 0) {
+                    VkWriteDescriptorSet permuted[6] = {0};
+                    uint16_t indices[] = {5, 1, 3};
+                    for (int k=0;k<3;k++) permuted[indices[k]]=w[k];
+                    direct = 1; g_compact = 1;
+                    VkPipelineBindPoint bp = VK_PIPELINE_BIND_POINT_GRAPHICS;
+                    VkPipelineLayout layout = (VkPipelineLayout)9;
+                    assert(!vka_enc_push_draw(g_ecb,bp,layout,3,w,NULL)); // no encoder hook
+                    vk.vkCmdPushDescriptorSetKHR = e_vkCmdPushDescriptorSetKHR;
+                    assert(!vka_enc_push_draw((VkCommandBuffer)2,bp,layout,3,w,NULL));
+                    assert(!vka_enc_push_draw(g_ecb,bp,layout,33,w,NULL));
+                    assert(vka_enc_push_draw(g_ecb,bp,layout,3,w,NULL));
+                    run((hdr *)storage);
+                    assert(vka_enc_push_draw(g_ecb,bp,layout,3,permuted,indices));
+                    memset(permuted,0,sizeof permuted); memset(indices,0,sizeof indices);
+                    run((hdr *)storage);
+                    g_compact = 0;
+                    assert(!vka_enc_push_draw(g_ecb,bp,layout,3,w,NULL));
+                    direct = 0;
+                }
                 g_compact=flags!=0;
                 used=0;
                 e_vkCmdPushDescriptorSetKHR(g_ecb,VK_PIPELINE_BIND_POINT_GRAPHICS,(VkPipelineLayout)9,2,3,w);
@@ -97,7 +118,7 @@ class EncoderRecords(unittest.TestCase):
                 g_compact=!g_compact;
                 run((hdr *)storage);
             }
-            assert(calls==8);
+            assert(calls==10);
         }
         '''
         with tempfile.TemporaryDirectory() as tmp:

@@ -1433,6 +1433,23 @@ static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptor
         typeof(g_dm[0][0]) *m = &g_dm[st][bi_];
         uint64_t key[3]; drv_key(d, st, bi_, pool, key);
         if (g_drv_stamp && m->valid && !memcmp(m->k, key, sizeof key)) { g_dm_hit++; g_dm_stamp++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
+        // A fresh stamp can rebind identical graphics c0 inputs. Compare only
+        // the 16 SSBO ranges plus base instance and samples (vka_drv_fill).
+        // The memo resets at submission boundaries, where g_drv_stamp changes.
+        if (g_drv_stamp && bi_ == 0) {
+            const size_t bytes = sizeof d->b.ssbo[st];
+            _Static_assert(sizeof d->b.ssbo[st] <= sizeof m->b, "c0 input snapshot");
+            if (m->valid && m->k[1] == key[1] && m->k[2] == key[2] && !memcmp(m->b, d->b.ssbo[st], bytes)) {
+                m->k[0] = key[0]; g_dm_hit++; g_dm_stamp++;
+            } else {
+                if (!vka_scratch(sz, V.ub_align, &s)) return 0;
+                vka_drv_fill(&d->b, st, bank, pool, s.ptr);
+                memcpy(m->b, d->b.ssbo[st], bytes);
+                memcpy(m->k, key, sizeof key); m->s = s; m->valid = 1; g_dm_miss++;
+            }
+            *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz};
+            return 1;
+        }
         vka_drv_fill(&d->b, st, bank, pool, tmp);
         if (m->valid && !memcmp(m->b, tmp, sz)) { memcpy(m->k, key, sizeof key); g_dm_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
         if (!vka_scratch(sz, V.ub_align, &s)) return 0;
@@ -2015,7 +2032,9 @@ void vka_drv_memo_stats(char *b, size_t n) {
              g_pd_delta_all ? 100.0 * g_pd_delta_w / (double)g_pd_delta_all : 0.0);
     g_pd_delta_w = g_pd_delta_all = 0;
 }
-static VkWriteDescriptorSet g_dw[VKA_DESC_MAX] /* PEANUTS */; static uint32_t g_dwn;   // the writes that changed (push_same returns 2)
+_Static_assert(VKA_DESC_MAX <= UINT16_MAX, "descriptor index width");
+static uint16_t g_changed[VKA_DESC_MAX];
+static uint32_t g_dwn;   // number of changed slots (push_same returns 2)
 static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     // PEANUTS begin: single-pass push descriptor dedup and delta comparison (upstream-candidate)
     int c = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
@@ -2041,7 +2060,7 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
                 a[0] = w0; a[1] = w1; a[2] = w2; a[3] = w3;
             } else if (a[1] != w1 || a[2] != w2 || a[3] != w3) {
                 a[1] = w1; a[2] = w2; a[3] = w3;
-                if (same_meta) g_dw[g_dwn++] = *w;
+                if (same_meta) g_changed[g_dwn++] = (uint16_t)i;
             }
         }
         if (same_meta && g_dwn == 0 && dedup) { g_pd_skip++; g_pd_skip_all++; return 1; }
@@ -2097,10 +2116,15 @@ static void set_no_nulls(void) {
 // The writes of g_w bound: pushed (only what changed since the last push) or as a set, and the texture pool set
 static int sets_push(const vka_layout *lay, VkPipelineBindPoint bp, int any_pool) {
     uint64_t t2_ = g_prof ? cntvct() : 0;
-    if (lay->push) { int ps = g_w.n ? push_same(bp, lay->layout) : 1;
-                     if (ps == 0) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_w.n, g_w.w);
-                     else if (ps == 2) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_dwn, g_dw); }
-    else {
+    if (lay->push) {
+        int ps = g_w.n ? push_same(bp, lay->layout) : 1;
+        uint32_t n = ps == 2 ? g_dwn : g_w.n;
+        if (ps != 1 && !vka_enc_push_draw(g_cb, bp, lay->layout, n, g_w.w, ps == 2 ? g_changed : NULL)) {
+            static VkWriteDescriptorSet delta[VKA_DESC_MAX];
+            if (ps == 2) for (uint32_t i = 0; i < n; i++) delta[i] = g_w.w[g_changed[i]];
+            vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, n, ps == 2 ? delta : g_w.w);
+        }
+    } else {
         g_pd[bp == VK_PIPELINE_BIND_POINT_COMPUTE].n = 0;   // set 0 bound as a set: the last push is no longer what the draws see
         VkDescriptorSet set = set_alloc(lay->set0); if (!set) return 0;
         for (uint32_t i = 0; i < g_w.n; i++) g_w.w[i].dstSet = set;

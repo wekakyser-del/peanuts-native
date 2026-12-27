@@ -692,6 +692,9 @@ void vka_enc_start(VkCommandBuffer cb);     // after vkBeginCommandBuffer on the
 void vka_enc_stop(void);                    // before vkEndCommandBuffer / a submit / a pool use: every deferred call made, none deferred from now on
 void vka_enc_sync(void);                    // every deferred call made (a direct call that must land in order follows)
 int vka_enc_on(void);
+// Single-value set 0 writes from bind_sets only. Returns 0 for the ordinary Vulkan path.
+int vka_enc_push_draw(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout,
+                      uint32_t n, const VkWriteDescriptorSet *writes, const uint16_t *indices);
 int vka_enc_call(void (*fn)(const void *), const void *arg, size_t n);   // fn on the encoder thread in order (1), or 0: encoder off
 void vka_enc_switch(VkCommandBuffer cb);    // recording goes on in cb (queued reset / begin)
 void vka_enc_stats(char *b, size_t n, double frames);   // the replay statistics' line (empty when unused)

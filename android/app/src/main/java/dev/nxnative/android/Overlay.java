@@ -101,7 +101,7 @@ final class Overlay {
     private long heatSampleAt, batteryAt, headroomAt;
     // The host lives through Activity recreation. Keep cap ownership with that host.
     private static final FcPerformance performance = new FcPerformance();
-    private final long[] work = new long[6];
+    private final long[] work = new long[8];
     private final FcWorkers placement = new FcWorkers();
     private boolean menu, active, forceSample;
     private int workers, lastSaved;
@@ -119,7 +119,7 @@ final class Overlay {
     }
 
     void fcSuspend() {
-        if (active || workers > 0) Native.fcWork(work, false, false);
+        if (active || workers > 0) Native.fcWork(work, false, 0);
         active = false;
         workers = 0;
         placement.reset();
@@ -252,8 +252,8 @@ final class Overlay {
         boolean enabled = sustained && (saved == 60 || saved == 45 || saved == 40);
         boolean fresh = enabled && Native.fps(rate);
         if (enabled) {
-            boolean wasPlaced = placement.placed();
-            int count = Native.fcWork(work, menu && performance.limit() == 30, wasPlaced);
+            int previousMask = placement.mask();
+            int count = Native.fcWork(work, menu && performance.limit() == 30, previousMask);
             performance.scene.observe(now, work);
             boolean detected = performance.scene.menu();
             if (!active || detected != menu) forceSample = true;
@@ -261,14 +261,16 @@ final class Overlay {
             menu = detected;
             boolean assist = foreground && !menu && !forceSample && !Prefs.pinThreads(ctx, titleId)
                     && thermal < 2 && batTemp < 43 && cpuLimit > 0 && cpuLimit < .55f;
-            boolean place = placement.sample(now, performance.limit(), assist,
+            placement.sample(now, performance.limit(), assist,
                     fresh ? rate[0] : Float.NaN, fresh ? rate[5] : -1, work, count);
-            if (place != wasPlaced) count = Native.fcWork(work, menu && performance.limit() == 30, place);
-            if (workers != count || place != wasPlaced) {
+            int mask = placement.mask();
+            if (mask != previousMask) count = Native.fcWork(work, menu && performance.limit() == 30, mask);
+            if (workers != count || mask != previousMask) {
                 workers = count;
-                Native.note(String.format(Locale.ROOT, "[fc-workers] placed=%d reason=%s cpuLimit=%.2f fps=%.1f record_ms=%.1f cpu_ms=%.1f gpu_ms=%.1f",
+                Native.note(String.format(Locale.ROOT, "[fc-workers] placed=%d reason=%s cpuLimit=%.2f fps=%.1f record_ms=%.1f cpu_ms=%.1f gpu_ms=%.1f draws=%d enc_wait_ms=%.1f mask=%d",
                         workers, placement.reason, cpuLimit, fresh ? rate[0] : Float.NaN,
-                        placement.recordMs, placement.cpuMs, fresh ? rate[5] : -1));
+                        placement.recordMs, placement.cpuMs, fresh ? rate[5] : -1,
+                        placement.drawsPerFrame, placement.encoderWaitMs, mask));
             }
         } else if (active) {
             fcSuspend();

@@ -365,6 +365,22 @@ static __attribute__((noinline)) void run_small_push(const r_push *r) {
     R.vkCmdPushDescriptorSetKHR(r->cb, r->bp, r->l, r->set, r->n, w);
 }
 
+static inline void small_push(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout,
+                              uint32_t set, uint32_t n, const VkWriteDescriptorSet *writes, const uint16_t *indices) {
+    BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, A8(n * sizeof(push_value)));
+    r->bp = bp; r->l = layout; r->set = set; r->n = n; r->w = NULL;
+    push_value *p = (push_value *)at;
+    for (uint32_t k = 0; k < n; k++) {
+        const VkWriteDescriptorSet *w = &writes[indices ? indices[k] : k];
+        p[k].type = w->descriptorType;
+        p[k].binding = w->dstBinding; p[k].element = w->dstArrayElement;
+        if (is_img(p[k].type)) p[k].image = *w->pImageInfo;
+        else if (is_texel(p[k].type)) p[k].view = *w->pTexelBufferView;
+        else p[k].buffer = *w->pBufferInfo;
+    }
+    END();
+}
+
 static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet *w) {
     DIRECT(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
     size_t extra = A8(n * sizeof *w);
@@ -375,20 +391,7 @@ static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelin
         if (w[k].descriptorCount != 1 || w[k].dstSet) small = 0;
         extra += A8(sz);
     }
-    if (small) {
-        BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, A8(n * sizeof(push_value)));
-        r->bp = bp; r->l = l; r->set = set; r->n = n; r->w = NULL;
-        push_value *p = (push_value *)at;
-        for (uint32_t k = 0; k < n; k++) {
-            p[k].type = w[k].descriptorType;
-            p[k].binding = w[k].dstBinding; p[k].element = w[k].dstArrayElement;
-            if (is_img(p[k].type)) p[k].image = *w[k].pImageInfo;
-            else if (is_texel(p[k].type)) p[k].view = *w[k].pTexelBufferView;
-            else p[k].buffer = *w[k].pBufferInfo;
-        }
-        END();
-        return;
-    }
+    if (small) { small_push(cb, bp, l, set, n, w, NULL); return; }
     BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, extra); r->bp = bp; r->l = l; r->set = set; r->n = n;
     VkWriteDescriptorSet *ww = (VkWriteDescriptorSet *)cpy(&at, w, n * sizeof *w); r->w = ww;
     for (uint32_t k = 0; k < n; k++) {
@@ -398,6 +401,16 @@ static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelin
     }
     END();
 }
+// stage_writes, the GS claim and memu_write produce single values without
+// extension chains. Gather changed slots directly into the ring before the
+// next draw reuses the arrays. Respect direct recording and other hooks.
+int vka_enc_push_draw(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout,
+                      uint32_t n, const VkWriteDescriptorSet *writes, const uint16_t *indices) {
+    if (!mine(cb) || !g_compact || !n || n > PUSH_SMALL || vk.vkCmdPushDescriptorSetKHR != e_vkCmdPushDescriptorSetKHR) return 0;
+    small_push(cb, bp, layout, 0, n, writes, indices);
+    return 1;
+}
+
 static void VKAPI_CALL e_vkCmdSetVertexInputEXT(VkCommandBuffer cb, uint32_t nb, const VkVertexInputBindingDescription2EXT *b, uint32_t na, const VkVertexInputAttributeDescription2EXT *a) {
     DIRECT(vkCmdSetVertexInputEXT, cb, nb, b, na, a);
     for (uint32_t k = 0; k < nb; k++) if (b[k].pNext) FALLBACK(vkCmdSetVertexInputEXT, cb, nb, b, na, a);
@@ -617,6 +630,19 @@ void nxhost_fc_work(int64_t counts[6], int tids[2], int menu) {
     counts[5] = vka_worker_sub_cpu();
     tids[0] = vka_rec_tid();
     tids[1] = vka_enc_tid();
+}
+
+// Additional cumulative counters for the launcher. Keep nxhost_fc_work's
+// six-slot ABI intact for hosts and launchers updated independently.
+void nxhost_fc_pressure(int64_t counts[2]) {
+    counts[0] = __atomic_load_n(&g_kn[E_vkCmdDraw], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdDrawIndexed], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdDrawIndirect], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdDrawIndexedIndirect], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdDrawIndirectCount], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdDrawIndexedIndirectCount], __ATOMIC_RELAXED)
+              + __atomic_load_n(&g_kn[E_vkCmdDrawMeshTasksEXT], __ATOMIC_RELAXED);
+    counts[1] = vka_enc_waits();
 }
 
 // The pace line's view of the encoder: per frame, the time of each kind of call (from the timed sample) and their counts, since the last reading
