@@ -97,6 +97,8 @@ final class Prefs {
     static boolean rotationAuto(Context c) { return of(c).getBoolean("rotation_auto", false); }
     static void rotationAuto(Context c, boolean on) { of(c).edit().putBoolean("rotation_auto", on).commit(); }
     static final String[] DISPLAY_NAMES = {"Fit (keep aspect)", "Stretch to screen"};
+    static boolean fcIdle(Context c, String id) { return of(c).getBoolean(gameKey("fc_idle_menu", id), true); }
+    static void fcIdle(Context c, String id, boolean on) { of(c).edit().putBoolean(gameKey("fc_idle_menu", id), on).commit(); }
     static boolean fcAdaptive(Context c, String id) { return of(c).getBoolean(gameKey("fc_adaptive_copy", id), false); }
     static void fcAdaptive(Context c, String id, boolean on) { of(c).edit().putBoolean(gameKey("fc_adaptive_copy", id), on).commit(); }
     static boolean fcSustained(Context c, String id) {

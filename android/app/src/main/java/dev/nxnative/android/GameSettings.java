@@ -208,6 +208,10 @@ final class GameSettings {
                 picture.add(new Ui.Setting(a, "⏱️", "Match mode", v -> matchMode(a, g, again))
                         .value(mode == null ? capLabel(a, id) : mode.label)
                         .note("Sets the frame rate cap for matches. Menus use 30 fps. Heat protection can lower the cap.").chevron(a));
+                picture.add(new Ui.Setting(a, "🌙", "Idle menu saving", null)
+                        .toggle(a, Prefs.fcIdle(a, id), (b, on) -> Prefs.fcIdle(a, id, on))
+                        .says("In AUTO, menus use 20 fps after 45 seconds without input. Touch or use the controller to return to 30.",
+                                "Keep menus at 30 fps even when idle."));
                 picture.add(new Ui.Setting(a, "🎨", "Adaptive SGSR", null)
                         .toggle(a, Prefs.fcAdaptive(a, id), (b, on) -> Prefs.fcAdaptive(a, id, on))
                         .says("During sustained GPU overload, use a softer bilinear output for up to 10 seconds. Requires SGSR 1.",

@@ -101,7 +101,7 @@ final class Overlay {
     private long heatSampleAt, batteryAt, headroomAt;
     // The host lives through Activity recreation. Keep cap ownership with that host.
     private static final FcPerformance performance = new FcPerformance();
-    private final long[] work = new long[8];
+    private final long[] work = new long[10];
     private final FcLoad load = new FcLoad();
     private int hints;
     private final FcWorkers placement = new FcWorkers();
@@ -114,7 +114,14 @@ final class Overlay {
         return (performance.scene.automatic() ? "AUTO " : menu ? "MENU " : "PLAY ") + performance.limit();
     }
 
+    boolean fcInput() {
+        if (!active || !menu || !performance.input()) return false;
+        forceSample = true;
+        return performance.limit() == 20;
+    }
+
     void fcSwitch(boolean automatic) {
+        performance.input();
         if (automatic) performance.scene.auto();
         else performance.scene.toggle();
         forceSample = true;
@@ -123,6 +130,7 @@ final class Overlay {
     void fcSuspend() {
         if (active || workers > 0) Native.fcWork(work, 0, 0);
         load.reset();
+        performance.input();
         hints = 0;
         active = false;
         workers = 0;
@@ -263,6 +271,10 @@ final class Overlay {
             if (!active || detected != menu) forceSample = true;
             active = true;
             menu = detected;
+            int bindings = performance.scene.bindingsPerFrame();
+            if (performance.menuSample(now, foreground && fresh && count >= 0 && menu
+                    && bindings >= 0 && bindings <= 30 && Prefs.fcIdle(ctx, titleId)))
+                forceSample = true;
             boolean assist = foreground && !menu && !forceSample && !Prefs.pinThreads(ctx, titleId)
                     && thermal < 2 && batTemp < 43 && cpuLimit > 0 && cpuLimit < .55f;
             placement.sample(now, performance.limit(), assist,
@@ -279,10 +291,10 @@ final class Overlay {
             }
             if (workers != count || mask != previousMask) {
                 workers = count;
-                Native.note(String.format(Locale.ROOT, "[fc-workers] placed=%d reason=%s cpuLimit=%.2f fps=%.1f record_ms=%.1f cpu_ms=%.1f gpu_ms=%.1f draws=%d enc_wait_ms=%.1f mask=%d",
+                Native.note(String.format(Locale.ROOT, "[fc-workers] placed=%d reason=%s cpuLimit=%.2f fps=%.1f record_ms=%.1f cpu_ms=%.1f gpu_ms=%.1f draws=%d enc_wait_ms=%.1f mask=%d runqueue_ms=%.1f",
                         workers, placement.reason, cpuLimit, fresh ? rate[0] : Float.NaN,
                         placement.recordMs, placement.cpuMs, fresh ? rate[5] : -1,
-                        placement.drawsPerFrame, placement.encoderWaitMs, mask));
+                        placement.drawsPerFrame, placement.encoderWaitMs, mask, placement.queuedMs));
             }
         } else if (active) {
             fcSuspend();

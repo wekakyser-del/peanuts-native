@@ -5,7 +5,9 @@ package dev.nxnative.android;
  * blocking, so only keep a placement when frame delivery improves. */
 final class FcWorkers {
     private long last = -1, frames, wall, cpu, started, retry;
-    private long draws, encoderWait;
+    private long draws, encoderWait, replayTid, runqueue = -1;
+    private int queued;
+    float queuedMs = -1;
     private int cap, misses, heavyMisses, stalled, recovered, samples;
     private boolean replayOnly;
     int drawsPerFrame;
@@ -19,9 +21,10 @@ final class FcWorkers {
     int mask() { return !placed ? 0 : replayOnly ? 1 : 3; }
 
     void reset() {
-        last = -1;
+        last = runqueue = -1;
+        queuedMs = -1;
         retry = 0;
-        misses = heavyMisses = stalled = recovered = 0;
+        misses = heavyMisses = queued = stalled = recovered = 0;
         placed = false;
     }
 
@@ -29,13 +32,19 @@ final class FcWorkers {
         if (placed) retry = now + wait;
         reason = why;
         placed = false;
-        misses = heavyMisses = stalled = recovered = 0;
+        misses = heavyMisses = queued = stalled = recovered = 0;
         return false;
     }
 
     boolean sample(long now, int limit, boolean allowed, float fps, float gpuMs, long[] w, int count) {
         long dt = now - last, n = w[0] - frames, rec = w[4] - wall, busy = w[5] - cpu;
         long commands = w[6] - draws, waiting = w[7] - encoderWait;
+        long tid = w.length >= 10 ? w[8] : 0, queue = w.length >= 10 ? w[9] : -1;
+        boolean continuous = tid > 0 && replayTid == tid && runqueue >= 0 && queue >= runqueue
+                && queue - runqueue <= (dt + 50) * 1000000L;
+        queuedMs = continuous && n > 0 ? (queue - runqueue) / (n * 1e6f) : -1;
+        replayTid = tid;
+        runqueue = queue;
         draws = w[6]; encoderWait = w[7];
         drawsPerFrame = n > 0 ? (int) (commands / n) : 0;
         encoderWaitMs = n > 0 ? waiting / (n * 1e6f) : 0;
@@ -60,9 +69,15 @@ final class FcWorkers {
             float gap = recordMs - cpuMs - encoderWaitMs;
             boolean heavy = drawsPerFrame >= 800 && recordMs >= budget * .70f
                     && encoderWaitMs < budget * .10f && gpuMs >= 0;
-            boolean slow = fps < limit * (heavy ? .94f : .90f) && n * 1000f < dt * limit * .93f;
-            boolean pressure = cpuMs >= budget * .65f || gap >= budget * .12f;
-            if (now < retry || !slow || !pressure) { misses = heavyMisses = stalled = 0; return false; }
+            // At 40 fps, 4 ms waiting to run can consume most of the spare
+            // time. Intervene before a severe miss, only with two readings
+            // showing lost frames, replay pressure and GPU headroom.
+            boolean delayed = queuedMs >= budget * .16f && recordMs >= budget * .75f
+                    && encoderWaitMs < budget * .10f && gpuMs > 0 && gpuMs < budget * .80f;
+            float threshold = delayed ? .97f : heavy ? .94f : .90f;
+            boolean slow = fps < limit * threshold && n * 1000f < dt * limit * (delayed ? .97f : .93f);
+            boolean pressure = delayed || cpuMs >= budget * .65f || gap >= budget * .12f;
+            if (now < retry || !slow || !pressure) { misses = heavyMisses = queued = stalled = 0; return false; }
             if (misses == 0) sum = 0;
             sum += fps;
             heavyMisses = heavy ? heavyMisses + 1 : 0;
@@ -72,16 +87,18 @@ final class FcWorkers {
             boolean starved = fps < limit * .75f && recordMs >= budget && gap >= budget * .25f
                     && encoderWaitMs < budget * .10f && gpuMs >= 0 && gpuMs < budget * .75f;
             stalled = starved ? stalled + 1 : 0;
-            if (++misses < 3 && heavyMisses < 2 && stalled < 2) return false;
+            queued = delayed ? queued + 1 : 0;
+            if (++misses < 3 && heavyMisses < 2 && stalled < 2 && queued < 2) return false;
+            boolean early = queued >= 2;
             boolean rescue = stalled >= 2;
             // A sustained burst can start half a second earlier. Keep the
             // encoder free to run outside the replay worker's cluster.
-            replayOnly = rescue || heavyMisses >= 2;
+            replayOnly = rescue || early || heavyMisses >= 2;
             before = sum / misses;
             started = now;
             sum = 0;
-            samples = misses = heavyMisses = stalled = recovered = 0;
-            reason = rescue ? "stall" : replayOnly ? "heavy" : "trial";
+            samples = misses = heavyMisses = queued = stalled = recovered = 0;
+            reason = rescue ? "stall" : early ? "runqueue" : replayOnly ? "heavy" : "trial";
             placed = true;
             return true;
         }

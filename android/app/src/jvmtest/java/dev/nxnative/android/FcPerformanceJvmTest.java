@@ -106,9 +106,57 @@ public final class FcPerformanceJvmTest {
             assert p.sample(150000 + 5000 * i, true, 60, "60 63 60", 39.7f, 0, NONE, 55, .37f, 13, false) == (i == 2 ? 45 : 0);
     }
 
+    private static void idleMenu() {
+        for (int mask : new int[]{63, 61}) {
+            FcPerformance p = new FcPerformance();
+            assert p.sample(0, true, 60, "60 " + mask + " 60", 36, 0, NONE, 60, 1, 8, true) == 30;
+            for (int i = 0; i <= 90; i++) assert p.menuSample(i * 500, true) == (i == 90);
+            int low = mask == 63 ? 20 : 30;
+            assert p.sample(45000, true, 60, "30 " + mask + " 60", 36, 0, NONE, 30, 1, 8, true) == (low == 20 ? 20 : 0);
+            assert p.selection(low) == 60;
+            assert p.input();
+            assert !p.input();
+            assert p.sample(45100, true, 60, low + " " + mask + " 60", 36, 0, NONE, low, 1, 8, true) == (low == 20 ? 30 : 0);
+            for (int i = 0; i <= 89; i++) assert !p.menuSample(46000 + i*500, true);
+            assert !p.menuSample(100000, true); // gap
+            assert !p.menuSample(100500, false);
+            p.scene.toggle();
+            p.scene.toggle(); // manual menu
+            for (int i = 0; i <= 91; i++) assert !p.menuSample(101000 + i*500, true);
+            p.scene.auto();
+            for (int i = 0; i <= 90; i++) assert p.menuSample(150000 + i*500, true) == (i == 90);
+            p.sample(195000, true, 60, "30 " + mask + " 60", 44, 3, NONE, 30, 1, 8, true);
+            assert p.menuSample(195500, false);
+            assert p.sample(195500, true, 60, low + " " + mask + " 60", 44, 3, NONE, low, 1, 8, false) == (low == 20 ? 30 : 0);
+            assert p.limit() == 30 && p.selection(30) == 60; // no thermal bypass
+        }
+        FcLoad load = new FcLoad();
+        assert load.sample(0, 0, 20, true, true, 20, 16, 9, false) == FcLoad.MENU;
+        for (int i = 1; i <= 3; i++)
+            assert load.sample(i*500, i*18, 40, false, true, 37, 28, 12, true) == (i == 3 ? FcLoad.LINEAR : 0);
+        assert load.sample(2000, 72, 40, false, true, 37, 28, 12, false) == 0;
+    }
+
+    private static void runqueue() {
+        for (int scenario = 0; scenario < 7; scenario++) {
+            Trial t = new Trial();
+            for (int i = 0; i < 3; i++) {
+                t.work[8] = scenario == 1 ? i + 1 : 99;
+                t.work[9] = scenario == 2 ? -1 : scenario == 3 ? 1000000000L - i*95000000L : i*95000000L;
+                if (scenario == 4) t.work[7] += 57000000;
+                boolean placed = t.tick(true, 40, 38, scenario == 5 ? 20 : 19, 21, 15, scenario == 6 ? 22 : 13, 0);
+                assert placed == (i == 2 && scenario == 0);
+            }
+            if (scenario == 0) {
+                assert t.workers.mask() == 1 && t.workers.reason.equals("runqueue") && t.workers.queuedMs == 5;
+                assert !t.tick(false, 40, 37, 19, 21, 15, 10, 1);
+            }
+        }
+    }
+
     private static final class Trial {
         final FcWorkers workers = new FcWorkers();
-        final long[] work = new long[8];
+        final long[] work = new long[10];
         long now;
         boolean tick(boolean allow, int cap, int fps, int frames, int recording, int cpu, int gpu, int count) {
             work[0] += frames;
@@ -233,6 +281,8 @@ public final class FcPerformanceJvmTest {
         assert load.sample(4500, 169, 30, true, false, 30, 10, 12, false) == 0;
         for (int i = 0; i <= 8; i++)
             assert load.sample(5000+i*500, 184+i*30, 60, false, true, 60, 6, 7, false) == 0;
+        idleMenu();
+        runqueue();
         checkWorkers();
         checkHeavy();
         checkStalls();

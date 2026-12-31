@@ -22,7 +22,28 @@ final class FcPerformance {
 
     private static final int[] STEPS = {30, 40, 45, 60};
     private int selected, applied, heat, pending;
-    private long last, since;
+    private long last, since, quietSince = -1, lastMenuSample = -1;
+    private boolean idle;
+
+    boolean input() {
+        quietSince = -1;
+        boolean wake = idle;
+        idle = false;
+        return wake;
+    }
+
+    // Only continuous evidence from the automatic menu classifier counts.
+    // A paused app, a controller event or a missing sample restarts the timer.
+    boolean menuSample(long now, boolean eligible) {
+        boolean before = idle;
+        if (!eligible || !scene.automatic() || !scene.menu()) input();
+        else {
+            if (quietSince < 0 || now - lastMenuSample > 1500 || now < lastMenuSample) quietSince = now;
+            idle = now - quietSince >= 45000;
+        }
+        lastMenuSample = now;
+        return before != idle;
+    }
     private boolean batterySeen, wasMenu;
     private float recoveryStart;
     final FcScene scene = new FcScene();
@@ -82,7 +103,8 @@ final class FcPerformance {
             updateHeat(now, mask, live, battery, thermal, headroom, fps, cpuCap, gpuMs, menu);
         }
         wasMenu = menu;
-        applied = menu ? 30 : heat;
+        int menuLimit = idle && scene.automatic() && supported(mask, 20) ? 20 : 30;
+        applied = menu ? menuLimit : heat;
         return applied == live ? 0 : applied;
     }
 

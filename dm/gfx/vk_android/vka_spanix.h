@@ -13,7 +13,7 @@
 #define VKSX_FREE UINT64_MAX   // a free slot of the cell table (its position list is kept for the next cell that takes the slot)
 typedef struct { uint64_t cell; uint32_t *pos; uint32_t n, cap; } vksx_cell;
 // all: an allocation failed; every lookup marks every position until vksx_clear
-typedef struct { unsigned shift; uint32_t max_cells; vksx_cell *t; uint32_t tcap, tn; uint32_t *wide; uint32_t nwide, wcap; int all; } vksx;
+typedef struct { unsigned shift; uint32_t max_cells; vksx_cell *t; uint32_t *used; uint32_t tcap, tn; uint32_t *wide; uint32_t nwide, wcap; int all; } vksx;
 
 static inline int vksx_push(uint32_t **v, uint32_t *n, uint32_t *cap, uint32_t x) {
     if (*n == *cap) { uint32_t c = *cap ? 2 * *cap : 8; uint32_t *p = realloc(*v, (size_t)c * sizeof *p); if (!p) return 0; *v = p; *cap = c; }
@@ -31,17 +31,21 @@ static inline vksx_cell *vksx_find(const vksx *ix, uint64_t c) {   // the cell's
 }
 static inline int vksx_grow(vksx *ix) {   // the table doubled; cells with no position left are dropped
     uint32_t cap = ix->tcap ? 2 * ix->tcap : 64, tn = 0;
-    vksx_cell *t = malloc((size_t)cap * sizeof *t);
+    // The table grows before exceeding half occupancy. Keep its occupied
+    // slots beside it so a large upload cannot make every later clear costly.
+    if (cap <= ix->tcap || SIZE_MAX / cap < sizeof(vksx_cell) + sizeof(uint32_t)) return 0;
+    vksx_cell *t = malloc((size_t)cap * sizeof *t + (size_t)(cap / 2) * sizeof(uint32_t));
     if (!t) return 0;
+    uint32_t *used = (uint32_t *)(t + cap);
     for (uint32_t i = 0; i < cap; i++) t[i] = (vksx_cell){VKSX_FREE, NULL, 0, 0};
     for (uint32_t i = 0; i < ix->tcap; i++) {
         vksx_cell *s = &ix->t[i];
         if (s->cell == VKSX_FREE || !s->n) { free(s->pos); continue; }
         uint32_t h = vksx_hash(s->cell, cap);
         while (t[h].cell != VKSX_FREE) h = (h + 1) & (cap - 1);
-        t[h] = *s; tn++;
+        t[h] = *s; used[tn++] = h;
     }
-    free(ix->t); ix->t = t; ix->tcap = cap; ix->tn = tn;
+    free(ix->t); ix->t = t; ix->used = used; ix->tcap = cap; ix->tn = tn;
     return 1;
 }
 static inline vksx_cell *vksx_slot(vksx *ix, uint64_t c) {   // the cell's slot, made when it has none; NULL when out of memory
@@ -50,7 +54,7 @@ static inline vksx_cell *vksx_slot(vksx *ix, uint64_t c) {   // the cell's slot,
     if (2 * (ix->tn + 1) > ix->tcap && !vksx_grow(ix)) return NULL;
     uint32_t h = vksx_hash(c, ix->tcap);
     while (ix->t[h].cell != VKSX_FREE) h = (h + 1) & (ix->tcap - 1);
-    ix->t[h].cell = c; ix->t[h].n = 0; ix->tn++;
+    ix->t[h].cell = c; ix->t[h].n = 0; ix->used[ix->tn++] = h;
     return &ix->t[h];
 }
 static inline int vksx_cells(const vksx *ix, uint64_t lo, uint64_t hi, uint64_t *c0, uint64_t *c1) {   // 1: [lo, hi) is kept in cells c0..c1; 0: in the wide list
@@ -69,13 +73,21 @@ static inline void vksx_remove(vksx *ix, uint32_t i, uint64_t lo, uint64_t hi) {
     for (uint64_t c = c0; c <= c1; c++) { vksx_cell *s = vksx_find(ix, c); if (s) vksx_drop(s->pos, &s->n, i); }
 }
 static inline void vksx_clear(vksx *ix) {
-    for (uint32_t i = 0; i < ix->tcap; i++) { ix->t[i].cell = VKSX_FREE; ix->t[i].n = 0; }
+    if (ix->tn < ix->tcap / 8) {
+        for (uint32_t i = 0; i < ix->tn; i++) {
+            vksx_cell *s = &ix->t[ix->used[i]];
+            s->cell = VKSX_FREE;
+            s->n = 0;
+        }
+    } else {
+        for (uint32_t i = 0; i < ix->tcap; i++) { ix->t[i].cell = VKSX_FREE; ix->t[i].n = 0; }
+    }
     ix->tn = ix->nwide = 0; ix->all = 0;
 }
 static inline void vksx_free(vksx *ix) {
     for (uint32_t i = 0; i < ix->tcap; i++) free(ix->t[i].pos);
     free(ix->t); free(ix->wide);
-    ix->t = NULL; ix->wide = NULL; ix->tcap = ix->tn = ix->nwide = ix->wcap = 0; ix->all = 0;
+    ix->t = NULL; ix->used = NULL; ix->wide = NULL; ix->tcap = ix->tn = ix->nwide = ix->wcap = 0; ix->all = 0;
 }
 // Marks in bits ((n + 63) / 64 words) every position of 0..n whose span may overlap [a, b). Every position is marked when the index cannot tell (an empty or wrapped range,
 // a failed allocation) and when the candidates are a quarter of n or more: walking the whole array then costs no more than walking them. A range wider than the table
@@ -88,8 +100,8 @@ static inline void vksx_query(const vksx *ix, uint64_t a, uint64_t b, uint32_t n
         uint64_t c0 = a >> ix->shift, c1 = (b - 1) >> ix->shift;
         for (uint32_t j = 0; j < ix->nwide; j++) if (ix->wide[j] < n) bits[ix->wide[j] >> 6] |= 1ull << (ix->wide[j] & 63);
         if (c1 - c0 >= ix->tcap) {
-            for (uint32_t s = 0; s < ix->tcap; s++) {
-                const vksx_cell *x = &ix->t[s];
+            for (uint32_t s = 0; s < ix->tn; s++) {
+                const vksx_cell *x = &ix->t[ix->used[s]];
                 if (x->cell == VKSX_FREE || x->cell < c0 || x->cell > c1) continue;
                 for (uint32_t j = 0; j < x->n; j++) if (x->pos[j] < n) bits[x->pos[j] >> 6] |= 1ull << (x->pos[j] & 63);
                 k += x->n;

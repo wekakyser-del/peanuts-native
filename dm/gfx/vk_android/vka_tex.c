@@ -5062,8 +5062,9 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
             int wbf = im->gpu_owned;   // (counted below once its pages were found written: DM_VK_WB_FOLLOW's line)
             uint64_t size = im->L.size;
             if (!im->span) im->span = nvn_dirty_span(im->mem, size);
-            if (!nvn_dirty_since_span(im->span, im->mem, size, im->stamp)) continue;
-            if (img_edges_clean(im)) continue;
+            // Edge checks can re-protect shared pages and need a fresh
+            // bounds query afterwards. Other images need only the bounds.
+            if (im->edged && (!nvn_dirty_since_span(im->span, im->mem, size, im->stamp) || img_edges_clean(im))) continue;
             size_t lo, hi;
             if (!nvn_dirty_bounds_since(im->span, im->mem, size, im->stamp, &lo, &hi)) continue;
             reup_note(im, lo, hi);   // PEANUTS: DM_VK_REUP_LOG

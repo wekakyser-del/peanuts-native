@@ -63,6 +63,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Overlay stats;
     private TextView fcMode;
 
+    private void fcInput() {
+        if (fcMode != null && started && !stopped && resumedNow && !paused && stats.fcInput())
+            refreshFcMode(Native.fpsCapStatus());
+    }
+
     private void switchFcMode(boolean automatic) {
         if (!started || stopped || paused || !resumedNow) return;
         stats.fcSwitch(automatic);
@@ -392,6 +397,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private final float[] fourX = new float[4], fourY = new float[4];
     private final int[] fourId = new int[4];   // by pointer ID: a finger lifted before the others shifts the later events' pointer indices
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        fcInput();
         int act = e.getActionMasked();
         if (act == MotionEvent.ACTION_DOWN) { fourFirst = e.getEventTime(); fourHeld = false; fourSpoiled = false; }
         if (!fourHeld && act == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 4 && e.getEventTime() - fourFirst <= FOUR_DOWN_MS) {
@@ -1980,6 +1986,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onInputDeviceChanged(int id) { deviceAxes.remove(id); }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        fcInput();
         if (dev.peanuts.build.ShaderCapture.active(this) && gamepad(e.getSource())) return true;   // PEANUTS: no gameplay input during preparation
         if (prewarmCover != null && gamepad(e.getSource())) return super.dispatchKeyEvent(e);   // PEANUTS: Preparing shaders: the pad moves over its buttons; nothing goes to the game or the panel under it
         if (dev.peanuts.ui.StartCover.takesPad() && gamepad(e.getSource())) return super.dispatchKeyEvent(e);   // PEANUTS: the start screen's failure card: the pad moves over Share log and Close
@@ -2042,6 +2049,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        fcInput();
         if (dev.peanuts.build.ShaderCapture.active(this)) return true;   // PEANUTS: no gameplay input during preparation
         if (InGamePanel.menuMotion(this, e)) return true;   // PEANUTS: the stick moves the game menu's selection
         if (panel != null && panel.isOpen() && (e.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) return panel.padMotion(e);   // the panel's, never the game's

@@ -635,15 +635,33 @@ static int fc_place(int tids[2], int mask) {
     }
     return active;
 }
+// Runnable time waiting for a CPU excludes sleeps on fences or the encoder.
+// A missing counter must never look like a fresh interval of heavy pressure.
+static int64_t fc_runqueue_ns(int tid) {
+    if (tid <= 0) return -1;
+    char path[80];
+    snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", tid);
+    FILE *f = fopen(path, "re");
+    if (!f) return -1;
+    unsigned long long run, wait;
+    int ok = fscanf(f, "%llu %llu", &run, &wait) == 2;
+    fclose(f);
+    return ok ? (int64_t)wait : -1;
+}
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_fcWork(JNIEnv *env, jclass cls, jlongArray out, jint hints, jint mask) {
     (void)cls;
     if (!nxhost_fc_work || !out || (*env)->GetArrayLength(env, out) < 8) return -1;
     int64_t counts[8] = {0}; int tids[2];
     nxhost_fc_work(counts, tids, hints);
     if (nxhost_fc_pressure) nxhost_fc_pressure(counts + 6);
-    jlong snapshot[8];
+    jlong snapshot[10];
     for (int i = 0; i < 8; ++i) snapshot[i] = counts[i];
-    (*env)->SetLongArrayRegion(env, out, 0, 8, snapshot);
+    int extended = (*env)->GetArrayLength(env, out) >= 10;
+    if (extended) {
+        snapshot[8] = tids[0];
+        snapshot[9] = (hints & 1) ? -1 : fc_runqueue_ns(tids[0]);
+    }
+    (*env)->SetLongArrayRegion(env, out, 0, extended ? 10 : 8, snapshot);
     return fc_place(tids, mask);
 }
 
