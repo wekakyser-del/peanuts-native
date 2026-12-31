@@ -105,6 +105,15 @@ class EncoderWait(unittest.TestCase):
                 record(seq);
                 if (!(seq % 7)) wait_tail(g_ph);
             }
+            // Change the publication threshold during the same stream.
+            // Explicit sync must also deliver a partial 8 KiB batch.
+            for (; seq < 40000; seq++) {
+                g_batch = (seq / 256) % 2 ? 8192 : 4096;
+                record(seq);
+                if (!(seq % 193)) wait_tail(g_ph);
+            }
+            wait_tail(g_ph); idle();
+            assert(expected == seq);
             // Fill past ring capacity with pending unpublished data: rec_alloc must
             // flush before waiting for room. Unequal record sizes force wrap padding.
             g_batch = RING * 2;

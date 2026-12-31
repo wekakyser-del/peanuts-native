@@ -102,7 +102,7 @@ static inline uint32_t vkpanel_hold(uint64_t period_ns, uint64_t r) {
 // than half a refresh away, so the time handed to the system would be in the past) takes the first grid point it can have, and the chain goes on from there: the
 // lateness is paid once, not carried. The time to hand to vkQueuePresentKHR is the target minus half a refresh (the system shows a frame at the first refresh not
 // before its desired time). Returns the target, 0 when the period is not a whole number of refreshes (the chain ends)
-typedef struct { uint64_t last; } vkgrid;
+typedef struct { uint64_t last; int64_t residual; } vkgrid;
 // PEANUTS(upstream-candidate): Android reports the queue lead required by its compositor; a future API timestamp alone is not a reachable display target.
 static inline uint64_t vkgrid_next_deadline(vkgrid *g, uint64_t anchor, uint64_t r, uint64_t period_ns, uint64_t now, uint64_t deadline_ns, int *late) {
     uint32_t hold = vkpanel_hold(period_ns, r);
@@ -114,6 +114,32 @@ static inline uint64_t vkgrid_next_deadline(vkgrid *g, uint64_t anchor, uint64_t
     if (t < first || t > first + 8ull * hold * r) { if (late) *late = g->last != 0; t = vkpanel_up(anchor, r, first); }
     g->last = t;
     return t;
+}
+// When an engine regulates its own frame rate, its NVN interval can still be
+// one 60 Hz tick. Pick the closest refresh to each cumulative target. Thus
+// 40 on 120 holds three ticks, while 45 on 120 uses eight ticks per three
+// frames. Never wait on the CPU or pay back missed deadlines with a burst.
+static inline uint64_t vkgrid_engine_next(vkgrid *g, uint64_t anchor, uint64_t r, uint64_t period_ns,
+                                          uint64_t now, uint64_t deadline_ns, int *late) {
+    if (!anchor || !r || period_ns < r || period_ns > 64 * r) {
+        g->residual = 0;
+        return vkgrid_next_deadline(g, anchor, r, period_ns, now, deadline_ns, late);
+    }
+    uint64_t fitted = vkpanel_fit(period_ns, r);
+    if (!g->last || fitted % r == 0 ||
+        g->residual > (int64_t)(r / 2) || g->residual < -(int64_t)(r / 2)) g->residual = 0;
+    int64_t wanted = (int64_t)fitted + g->residual;
+    uint64_t hold = ((uint64_t)wanted + r / 2) / r * r;
+    // After a stall the producer can catch up. Trim at most one refresh
+    // per frame if the schedule would add more than one period of latency.
+    uint64_t earliest = now + (deadline_ns > r / 2 ? deadline_ns : r / 2);
+    int trim = hold > r && g->last && g->last + hold > earliest + fitted + r / 2;
+    if (trim) hold -= r;
+    int missed, first = !g->last;
+    uint64_t target = vkgrid_next_deadline(g, anchor, r, hold, now, deadline_ns, &missed);
+    g->residual = first || missed || trim || !target ? 0 : wanted - (int64_t)hold;
+    if (late) *late = missed;
+    return target;
 }
 // PEANUTS: callers without Android display metadata retain the previous fallback.
 static inline uint64_t vkgrid_next(vkgrid *g, uint64_t anchor, uint64_t r, uint64_t period_ns, uint64_t now, int *late) {

@@ -258,6 +258,21 @@ public final class FcPerformanceJvmTest {
             assert p.selection(30) == cap;
         }
         FcLoad load = new FcLoad();
+        for (int limit : new int[]{40, 45, 60}) {
+            load.reset();
+            for (int i = 0; i < 5; i++)
+                assert load.sample(i*500, i*15, limit, false, true, 30, 12, 24, true, 6, 1)
+                        == (i >= 2 ? FcLoad.BATCH : 0);
+            assert load.sample(2500, 75, limit, false, true, 30, 12, 24, true, 6, 4) == 0;
+            assert load.sample(3000, 90, limit, false, true, 30, 12, 24, true, 6, 1) == 0;
+            assert load.sample(3500, 105, limit, false, true, 30, 12, 24, true, -1, 1) == 0;
+            assert load.sample(4000, 120, limit, false, true, 30, 12, 24, true, 6, 1) == 0;
+            assert load.sample(4500, 135, limit, false, true, limit, 12, 24, true, 6, 1) == 0;
+            assert load.sample(5000, 150, limit, false, true, 30, 12, 24, true, 6, 1) == 0;
+            assert load.sample(5500, 165, limit, false, false, 30, 12, 24, true, 6, 1) == 0;
+            assert load.sample(6000, 180, 30, true, true, 30, 12, 24, true, 6, 1) == FcLoad.MENU;
+        }
+        load.reset();
         for (int i = 0; i <= 5; i++)
             assert load.sample(i*500, i*15, 40, false, true, 30, 25, 10, false) == 0;
         for (int i = 6; i <= 9; i++)

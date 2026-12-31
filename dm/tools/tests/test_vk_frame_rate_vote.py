@@ -18,6 +18,13 @@ class FrameRateVote(unittest.TestCase):
         preamble = r'''
 #include <assert.h>
 #include <math.h>
+#include "dm/gfx/vk_android/vka_panel.h"
+static uint64_t g_refresh_ns, g_last_desired;
+static vkgrid g_grid;
+static int engine, on;
+int dm_fps_cap_get(void);
+#define VKA_ENV(k,d) on
+#define VLOG(...) ((void)0)
 static int g_fg_on, cap, queries, polls, votes;
 static double voted;
 int nxhost_fps_limit_get(void);
@@ -30,6 +37,7 @@ static void vote(double period) {
         cases = r'''
 }
 int nxhost_fps_limit_get(void) { queries++; return cap; }
+int dm_fps_cap_get(void) { return engine; }
 static void check(int generated, int limit, double period, double expected) {
     g_fg_on = generated; cap = limit;
     queries = polls = votes = 0; voted = 0;
@@ -46,13 +54,32 @@ int main(void) {
     check(0, -1, 1. / 60, 1. / 60);
     check(1, 30, 1. / 120, 1. / 120); // FG output is 120 despite 30 base
     check(1, 30, 1. / 60, 1. / 60);
+    g_refresh_ns = 8330000; engine = 40;
+    check(0, 0, 1. / 60, 1. / 60); // opt out
+    g_grid.last = g_last_desired = 1000;
+    on = 1;
+    check(0, 0, 1. / 60, 1. / 40);
+    assert(!g_grid.last && !g_last_desired);
+    g_grid.last = 1500;
+    check(0, 0, 1. / 60, 1. / 40);
+    assert(g_grid.last == 1500);
+    engine = 45;
+    check(0, 0, 1. / 60, 1. / 120);
+    assert(!g_grid.last);
+    g_refresh_ns = 11111111;
+    check(0, 0, 1. / 60, 1. / 45);
+    check(0, 30, 1. / 60, 1. / 30);
+    check(0, 0, 1. / 30, 1. / 30);
+    check(1, 0, 1. / 90, 1. / 90);
+    engine = 60;
+    check(0, 0, 1. / 60, 1. / 60);
     return 0;
 }
 '''
         with tempfile.TemporaryDirectory() as td:
             src, exe = Path(td) / 'vote.c', Path(td) / 'vote'
             src.write_text(preamble + block + cases)
-            built = subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(exe)], capture_output=True, text=True)
+            built = subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT), str(src), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             ran = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, ran.stderr)

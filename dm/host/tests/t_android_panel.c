@@ -213,6 +213,29 @@ int main(void) {
       CHECK(vkpanel_tick(SIXTY, odin3, 1, 1) == SIXTY && vkpanel_tick(SIXTY, odin2, 1, 1) == SIXTY, "local play: the host's clock on both");
       CHECK(vkpanel_tick(SIXTY, odin3, 0, 0) == SIXTY && vkpanel_tick(SIXTY, 0, 1, 0) == SIXTY, "switch off, or no panel measured: the period as given"); }
 
+    // A game with a 60 Hz interval and a 40 fps regulator. Replay the
+    // same +/- 3 ms submission jitter with both requested periods.
+    { const uint64_t r = 8330000, a = 10000000000ull, deadline = 11333333;
+      vkgrid old = {0}, paced = {0};
+      int bad_old = 0, bad_new = 0, late;
+      for (int i = 0; i < 2400; i++) {
+          uint64_t now = a + i * 25000000ull + jitter(3000000);
+          uint64_t o = old.last, p = paced.last;
+          vkgrid_next_deadline(&old, a, r, SIXTY, now, deadline, &late);
+          vkgrid_engine_next(&paced, a, r, 25000000, now, deadline, &late);
+          CHECK(paced.last >= now + deadline, "queue deadline at frame %d", i);
+          bad_old += i && old.last - o != 3 * r;
+          bad_new += i && paced.last - p != 3 * r;
+      }
+      CHECK(bad_new < 10 && bad_old > 100, "40 fps jitter: %d original, %d paced", bad_old, bad_new);
+      uint64_t now = paced.last + 50000000;
+      vkgrid_engine_next(&paced, a, r, 25000000, now, deadline, &late);
+      CHECK(late && paced.last == vkpanel_up(a, r, now + deadline), "first slot after a stall");
+      uint64_t prev = paced.last;
+      vkgrid_engine_next(&paced, a, r, 25000000, now + 10000, deadline, &late);
+      CHECK(paced.last > prev && paced.last <= now + deadline + 3 * r, "queue stays bounded on recovery");
+      CHECK(!vkgrid_engine_next(&paced, 0, r, 25000000, now, deadline, &late) && !paced.last, "missing anchor"); }
+
     // PEANUTS: the measured Thor grids and Android-reported queue deadlines at nominal 120/60 Hz.
     deadline_grid_cases(8437500, 11333333, "Thor 118.52 Hz");
     deadline_grid_cases(16710000, 16666666, "Thor 59.84 Hz");

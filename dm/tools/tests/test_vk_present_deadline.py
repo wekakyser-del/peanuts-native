@@ -21,6 +21,7 @@ class PresentDeadline(unittest.TestCase):
         # the same harness reproduces its stale deadline rather than duplicating
         # the corrected algorithm in the test.
         early = source[timing_at:timing_end] if timing_at < submit_at else ''
+        vote = source[source.index('    double vote_period = it->period;'):source.index('    frame_rate(vote_period);')]
         tail = source[submit_at:end]
         preamble = r'''
 #include <assert.h>
@@ -45,10 +46,12 @@ static _Atomic uint32_t g_grid_timed, g_grid_late, g_grid_presents;
 static _Atomic uint64_t g_presentation_deadline; // PEANUTS: current display metadata
 static uint64_t test_now, queue_delay, wait_delay, deadline;
 static int submit_error, hung, submitted, presented, unlocked;
+static int engine;
+int dm_fps_cap_get(void);
 int nxhost_fps_limit_get(void);
 static uint64_t now_ns(void) { return test_now; }
 static int vka_hung(void) { return hung; }
-#define VKA_ENV(k, fallback) (fallback)
+#define VKA_ENV(k, fallback) ((fallback) || engine)
 #define VLOG(...) ((void)0) /* PEANUTS: diagnostic sink absent from this clock fixture. */
 static void pthread_mutex_unlock(int *mu) { assert(mu == &V.qmu); unlocked++; }
 void vka_qhold_add(int k, uint64_t ns) { (void)k; (void)ns; }
@@ -69,9 +72,10 @@ static void exercise(void) {
     item value = {1. / 120, 0, 7}; const item *it = &value;
     uint32_t idx = 0; unsigned k = 0; int si = 0; VkResult r;
 '''
-        body = early + '\n    test_now += wait_delay;\n' + tail + '\n    (void)pr;\n}\n'
+        body = vote + early + '\n    test_now += wait_delay;\n' + tail + '\n    (void)pr;\n}\n'
         cases = r'''
-int nxhost_fps_limit_get(void) { return 30; }
+int nxhost_fps_limit_get(void) { return engine ? 0 : 30; }
+int dm_fps_cap_get(void) { return engine; }
 static void reset(void) {
     const uint64_t anchor = 1000000000;
     g_panel.period = g_refresh_ns; g_panel.last = anchor;
@@ -102,6 +106,26 @@ int main(void) {
     assert(submitted == 1 && !presented && unlocked == 1 && !g_grid_presents);
     reset(); hung = 1; exercise();
     assert(!submitted && !presented && unlocked == 1 && !g_grid_presents);
+    // The engine changes its rate without changing the 60 Hz guest tick.
+    reset(); g_panel.period = g_refresh_ns = 8330000;
+    engine = 40;
+    exercise();
+    for (int i = 0; i < 120; i++) {
+        uint64_t old = g_grid.last;
+        test_now += 3 * g_refresh_ns;
+        unlocked = 0; exercise();
+        assert(g_grid.last == old + 3 * g_refresh_ns);
+    }
+    assert(!g_grid_late);
+    engine = 45;
+    test_now += 22222222; unlocked = 0; exercise();
+    uint64_t first = g_grid.last;
+    for (int i = 0; i < 90; i++) {
+        uint64_t old = g_grid.last;
+        test_now += 22222222; unlocked = 0; exercise();
+        assert(g_grid.last == old + 2 * g_refresh_ns || g_grid.last == old + 3 * g_refresh_ns);
+    }
+    assert(vkpn_absdiff(g_grid.last - first, 2000000000ull) <= g_refresh_ns);
     return 0;
 }
 '''

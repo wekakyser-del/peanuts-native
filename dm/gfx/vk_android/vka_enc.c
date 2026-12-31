@@ -586,12 +586,15 @@ void vka_enc_start(VkCommandBuffer cb) {
     extern int vka_gp_active;
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
     g_compact = VKA_ENV("DM_VK_ENC_COMPACT", 0);
-    { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
     // Each VKA_ENV site caches its default. Preserve explicit live overrides.
     extern _Atomic int vka_fc_hints;
     int hints = atomic_load_explicit(&vka_fc_hints, memory_order_relaxed);
+    // Double the handoff size under CPU contention. Waits, part changes
+    // and submission ends still publish all pending records immediately.
+    { int bt = (hints & 8) ? VKA_ENV("DM_VK_ENC_BATCH", 8192) : VKA_ENV("DM_VK_ENC_BATCH", 4096);
+      g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }
     { int us = (hints & 1) ? VKA_ENV("DM_VK_ENC_SPIN", 0) :
-               (hints & 2) ? VKA_ENV("DM_VK_ENC_SPIN", 50) : VKA_ENV("DM_VK_ENC_SPIN", 200);
+               (hints & (2 | 8)) ? VKA_ENV("DM_VK_ENC_SPIN", 50) : VKA_ENV("DM_VK_ENC_SPIN", 200);
        atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
     atomic_store(&g_ecb, cb);

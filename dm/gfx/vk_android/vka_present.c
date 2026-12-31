@@ -1068,11 +1068,26 @@ static int present_one(const pq_item *it) {
     if (!it->fence) ti.waitSemaphoreValueCount = 1;
     // PEANUTS begin (upstream-candidate): the content-rate hint follows the effective cap; frame generation keeps its output rate.
     double vote_period = it->period;
+    int lim = 0, engine_rate = 0;
     if (!g_fg_on) {
-        int nxhost_fps_limit_get(void) __attribute__((weak));
-        int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0;
+        int nxhost_fps_limit_get(void) __attribute__((weak)), dm_fps_cap_get(void) __attribute__((weak));
+        lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0;
+        // The host limiter alone misses the game's own regulator at rates
+        // that do not divide 60. Carry the same snapshot to QueuePresent.
+        if (VKA_ENV("DM_VK_ENGINE_PACE", 0) && &dm_fps_cap_get) {
+            int cap = dm_fps_cap_get();
+            if ((cap == 40 || cap == 45) && (!lim || cap <= lim) && vote_period > 0 && vote_period <= 1.0 / cap)
+                engine_rate = lim = cap;
+        }
         if (lim > 0 && vote_period < 1.0 / lim) vote_period = 1.0 / lim;
-        vote_period = vkpanel_cap_vote(vote_period, lim, g_refresh_ns);   // a cap the panel has no mode for: 120 Hz (vka_panel.h)
+        vote_period = vkpanel_cap_vote(vote_period, lim, g_refresh_ns);
+    }
+    static int last_engine_rate;
+    if (engine_rate != last_engine_rate) {
+        g_grid = (vkgrid){0};
+        g_last_desired = 0;
+        last_engine_rate = engine_rate;
+        VLOG("engine presentation rate %d fps (0 follows the original interval)", engine_rate);
     }
     frame_rate(vote_period); refresh_poll();
     // PEANUTS end
@@ -1132,18 +1147,19 @@ static int present_one(const pq_item *it) {
         // and with their hold under 1.5 refreshes (4x at 25 fps: 10 ms) they went out untimed, two landed in one refresh and the compositor dropped one (on the Portal
         // about 48 of 105 a second, mostly generated frames, so the screen showed little more than the game's own rate)
         if (g_fg_on && g_refresh_ns && period < g_refresh_ns) period = g_refresh_ns;
+        if (engine_rate && period < 1000000000ull / engine_rate) period = 1000000000ull / engine_rate;
         // PEANUTS: DM_VK_PRESENT_GRID (live, default 1): without frame generation every game frame whose period is a whole number of the panel's measured refreshes gets
         // a desired present time on the measured grid, one hold after the last (vka_panel.h vkgrid_next). The period is never shorter than the host's frame limit allows,
         // as in vka_fg_frame: a game on the host's 120 Hz tick held to 60 fps declares 8.3 ms, went out untimed and landed 1 and 3 refreshes apart. The lines below
         // remain for frame generation, for periods that are no whole number of refreshes, and until the grid is measured
         uint64_t grid = 0;
         if (!g_fg_on && it->ticket && g_panel.period && VKA_ENV("DM_VK_PRESENT_GRID", 1)) {
-            int nxhost_fps_limit_get(void) __attribute__((weak));
-            int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0, late = 0; uint64_t per = period;
+            int late = 0; uint64_t per = period;
             if (lim > 0 && per < 1000000000ull / (uint64_t)lim) per = 1000000000ull / (uint64_t)lim;
             // PEANUTS(upstream-candidate): honor the compositor queue deadline, not merely a future desired-present timestamp.
             uint64_t lead = VKA_ENV("DM_VK_PRESENT_DEADLINE", 1) ? atomic_load_explicit(&g_presentation_deadline, memory_order_relaxed) : 0;
-            grid = vkgrid_next_deadline(&g_grid, g_panel.last, g_panel.period, per, now_ns(), lead, &late);
+            grid = engine_rate ? vkgrid_engine_next(&g_grid, g_panel.last, g_panel.period, per, now_ns(), lead, &late)
+                               : vkgrid_next_deadline(&g_grid, g_panel.last, g_panel.period, per, now_ns(), lead, &late);
             if (grid) { want = grid - g_panel.period / 2; g_last_desired = 0; atomic_fetch_add_explicit(&g_grid_timed, 1, memory_order_relaxed); if (late) atomic_fetch_add_explicit(&g_grid_late, 1, memory_order_relaxed); }
         } else g_grid.last = 0;
         if (it->ticket) atomic_fetch_add_explicit(&g_grid_presents, 1, memory_order_relaxed);

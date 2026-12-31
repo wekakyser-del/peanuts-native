@@ -9,6 +9,23 @@ spec.loader.exec_module(fc)
 
 
 class Pace(unittest.TestCase):
+    def test_panel_samples(self):
+        def pace(n):
+            return f'pace up to frame {n} (5.0 s): interval 1 100 %; 40 fps; GPU busy p50/p90 9/12 ms'
+
+        def panel(n, hz):
+            return (f'panel up to frame {n}: refresh 8.33 ms ({hz} Hz, measured); on-screen for 1 / 2 / 3 / 4+ '
+                    'refreshes: 0 / 3 / 290 / 4 frames, no timing 2, discarded 1')
+
+        _, samples = fc.analyze([
+            '[fc-mode] scene=play target=40', pace(100), panel(300, 120), pace(400),
+            '[fc-mode] scene=play target=40', panel(500, 120), pace(600), panel(650, 90),
+            '[fc-mode] scene=menu target=30', panel(800, 120),
+            '[fc-mode] scene=play target=40', pace(900), panel(1100, 120),
+        ], 0)
+        self.assertEqual([s['panel'] for s in samples['40'] if 'panel' in s], [(0, 3, 290, 4)])
+        self.assertIn('=0/3/290/4', fc.describe(samples['40']))
+
     def test_match_by_cap(self):
         def pace(frame, fps):
             return f'pace up to frame {frame} (5.0 s): interval 1 100 %; {fps} fps; GPU busy p50/p90 9/12 ms'

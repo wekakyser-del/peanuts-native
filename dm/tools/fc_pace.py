@@ -1,7 +1,8 @@
 """Compare FC Android pace logs by effective match cap after warmup.
 
 Usage: python3 dm/tools/fc_pace.py [--warmup 30] first.log second.log
-Percentages count log intervals, not individual frames. Use one run per file.
+The below-25 percentage counts pace intervals. Panel counts are sampled
+on-screen frame durations on measured 120 Hz displays. Use one run per file.
 """
 import argparse
 from collections import defaultdict
@@ -14,6 +15,10 @@ COST = re.compile(r'pace cost up to frame (\d+).*?texture prepare ([\d.]+)')
 WAIT = re.compile(r'waited for a core ([\d.]+)')
 
 
+PANEL = re.compile(r'panel up to frame (\d+): refresh [\d.]+ ms \(([\d.]+) Hz, measured\);'
+                   r'.*?refreshes: (\d+) / (\d+) / (\d+) / (\d+) frames, no timing (\d+), discarded (\d+)')
+
+
 def analyze(lines, warmup):
     elapsed = 0
     group = None
@@ -21,7 +26,7 @@ def analyze(lines, warmup):
     meta = {'scale': '?', 'upscaler': '?', 'trials': 0}
     charging = set()
     temperatures = []
-    frame = None
+    frame = stable_from = None
     sample = None
     for line in lines:
         if 'env DM_RES_SCALE=' in line:
@@ -38,7 +43,10 @@ def analyze(lines, warmup):
             if re.fullmatch(r'\d+(\.\d+)?', battery):
                 temperatures.append(float(battery))
             if '[fc-mode]' in line:
-                group = fields.get('target') if fields.get('scene') == 'play' else None
+                target = fields.get('target') if fields.get('scene') == 'play' else None
+                if group != target:
+                    stable_from = sample = None
+                group = target
             continue
         if 'pace up to frame' in line:
             sample = None
@@ -49,6 +57,16 @@ def analyze(lines, warmup):
                 if elapsed >= warmup * 60 and group in ('40', '45', '60', '30'):
                     sample = {'fps': float(m[3]), 'gpu': float(m[4])}
                     samples[group].append(sample)
+                    if stable_from is None:
+                        stable_from = int(frame)
+        elif sample is not None and 'panel up to frame' in line:
+            panel = PANEL.search(line)
+            if panel and 118 <= float(panel[2]) <= 122:
+                counts = tuple(map(int, panel.groups()[2:]))
+                # Each report samples the latest window of frames, delayed
+                # by eight presents. Exclude windows spanning a scene switch.
+                if int(panel[1]) - sum(counts) - 8 >= stable_from:
+                    sample['panel'] = counts[:4]
         elif sample is not None and 'pace cost up to frame' in line:
             m = COST.search(line)
             if m and m[1] == frame:
@@ -76,6 +94,10 @@ def describe(rows):
         values = [r[key] for r in rows if key in r and r[key] >= 0]
         if values:
             out.append(f'{key}={median(values):.3f}')
+    panel = [r['panel'] for r in rows if 'panel' in r]
+    if panel:
+        counts = [sum(column) for column in zip(*panel)]
+        out.append('120 Hz panel frames at 1/2/3/4+ refreshes=' + '/'.join(map(str, counts)))
     return ', '.join(out)
 
 

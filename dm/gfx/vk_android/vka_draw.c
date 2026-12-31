@@ -114,16 +114,36 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
         case 5: memcpy(&d->ds, b->bytes, sizeof d->ds); break;
         }
         break; }
-    case OP_BIND_VATTR: { const p_bind_vattr *b = a; d->s_vfmt = vka_stamp();
-        // The bind replaces the attribute state, as the Metal backend does (S.nattr = b->n): shader inputs past its count read the zero buffer (vin_build).
-        // Merging kept the attributes past the count from earlier binds, so such an input read another mesh's format and offset from this mesh's stream.
-        if ((unsigned)b->first <= 16 && (unsigned)b->n <= 16u - (unsigned)b->first) {   // PEANUTS: bounded draw ranges
-            if (g_vattr_clear) { memset(d->attr, 0, sizeof d->attr); d->nattr = 0; }
-            memcpy(&d->attr[b->first], b->st, 4 * (size_t)b->n); if (b->first + b->n > d->nattr) d->nattr = b->first + b->n;
-        }
+    case OP_BIND_VATTR: {
+        const p_bind_vattr *b = a;
+        if ((unsigned)b->first > 16 || (unsigned)b->n > 16u - (unsigned)b->first) break;
+        size_t bytes = sizeof *b->st * (size_t)b->n;
+        // Rebinding byte-identical inputs must not invalidate the cached vertex
+        // layout. A replacing bind also clears the prefix and any old tail.
+        int same_extent = g_vattr_clear ? !b->first && d->nattr == b->n : b->first + b->n <= d->nattr;
+        if (g_vin_skip && same_extent && !memcmp(&d->attr[b->first], b->st, bytes)) break;
+        d->s_vfmt = vka_stamp();
+        if (g_vattr_clear) { memset(d->attr, 0, sizeof d->attr); d->nattr = 0; }
+        memcpy(&d->attr[b->first], b->st, bytes);
+        if (b->first + b->n > d->nattr) d->nattr = b->first + b->n;
         break; }
-    case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; d->s_vfmt = vka_stamp(); if ((unsigned)b->first <= 16 && (unsigned)b->n <= 16u - (unsigned)b->first) { memcpy(&d->stream[b->first], b->st, 8 * (size_t)b->n); if (b->first + b->n > d->nstream) d->nstream = b->first + b->n; } break; }   // PEANUTS: bounded draw ranges
-    case OP_BIND_VBUF: case OP_BIND_VBUF1: { p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp); d->s_vbuf = vka_stamp(); if ((unsigned)b->first <= 16 && (unsigned)b->n <= 16u - (unsigned)b->first) memcpy(&d->vbuf[b->first], b->r, sizeof *b->r * (size_t)b->n); break; }
+    case OP_BIND_VSTREAM: {
+        const p_bind_vstream *b = a;
+        if ((unsigned)b->first > 16 || (unsigned)b->n > 16u - (unsigned)b->first) break;
+        size_t bytes = sizeof *b->st * (size_t)b->n;
+        if (g_vin_skip && b->first + b->n <= d->nstream && !memcmp(&d->stream[b->first], b->st, bytes)) break;
+        d->s_vfmt = vka_stamp();
+        memcpy(&d->stream[b->first], b->st, bytes);
+        if (b->first + b->n > d->nstream) d->nstream = b->first + b->n;
+        break; }
+    case OP_BIND_VBUF: case OP_BIND_VBUF1: {
+        p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp);
+        if ((unsigned)b->first > 16 || (unsigned)b->n > 16u - (unsigned)b->first) break;
+        size_t bytes = sizeof *b->r * (size_t)b->n;
+        if (g_vin_skip && !memcmp(&d->vbuf[b->first], b->r, bytes)) break;
+        d->s_vbuf = vka_stamp();
+        memcpy(&d->vbuf[b->first], b->r, bytes);
+        break; }
     case OP_BIND_UBO: case OP_BIND_UBO_SMALL: { p_bind_buf tmp; const p_bind_buf *b = bind_buf_rec(op, a, &tmp); if (b->stage >= 0 && b->stage < VKA_NSTAGE && b->index >= 0 && b->index < 16) { d->ubo_dirty[b->stage] |= 1u << b->index; d->b.ubo[b->stage][b->index] = (vka_range){b->addr, b->size}; } break; }
     case OP_BIND_SSBO: { const p_bind_buf *b = a; if (b->stage >= 0 && b->stage < VKA_NSTAGE && b->index >= 0 && b->index < 16) { d->b.ssbo[b->stage][b->index] = (vka_range){b->addr, b->size}; d->s_ssbo[b->stage] = vka_stamp(); } break; }
     case OP_BIND_TEX: case OP_BIND_TEX1: { p_bind_handles t1; const p_bind_handles *b = bind_rec(op, a, &t1);
@@ -2484,7 +2504,7 @@ static void vin_bind(const vka_dstate *d) {
 }
 // The vertex input unchanged since the last draw (DM_VK_VIN_SKIP, live from the next submission, default 1; 0: built and compared every draw, as before). With vertex input
 // dynamic state the descriptions (VI) are a function of the vertex shader and the attribute and stream records alone (vin_build), so a draw with the same shader and no
-// such record since (d->s_vfmt) keeps VI and the key's retyped inputs (VC). And vin_bind of an unchanged VI, with no vertex buffer record since (d->s_vbuf) and no segment
+// change to those records since (d->s_vfmt) keeps VI and the key's retyped inputs (VC). And vin_bind of an unchanged VI, with no vertex buffer change since (d->s_vbuf) and no segment
 // come or gone (vka_mem_gen: the address lookups), into a command buffer that holds what the last vin_bind bound (VB.valid, no pipeline bind since: vin_stale), sets and
 // binds nothing (every slot equal to the bound one, DM_VK_VB_FILTER), so it is not run (VBC). Any other vin_bind (an instanced run's) forgets VBC
 // g_vin_kept / g_vin_built / g_vb_kept / g_vb_bound declared at vka_draw_sub_begin (FC v28)

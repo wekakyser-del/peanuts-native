@@ -283,7 +283,8 @@ final class Overlay {
             int next = load.sample(now, work[0], performance.limit(), menu,
                     foreground && fresh && mask == 0 && count >= 0 && saved == lastSaved,
                     rate[0], rate[5], placement.recordMs, Prefs.fcAdaptive(ctx, titleId)
-                            && GameUpscaler.mode(ctx, titleId) == 4);
+                            && GameUpscaler.mode(ctx, titleId) == 4,
+                    placement.queuedMs, placement.encoderWaitMs);
             if (next != hints || mask != previousMask) count = Native.fcWork(work, next, mask);
             if (next != hints) {
                 hints = next;
