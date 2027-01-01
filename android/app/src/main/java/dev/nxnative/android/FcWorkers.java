@@ -9,7 +9,10 @@ final class FcWorkers {
     private int queued;
     float queuedMs = -1;
     private int cap, misses, heavyMisses, stalled, recovered, samples;
-    private boolean replayOnly;
+    private boolean replayOnly, guestTrial;
+    private int guestMisses;
+    private long waits = -1;
+    long longWaits;
     int drawsPerFrame;
     float encoderWaitMs;
     private float before, sum;
@@ -18,10 +21,11 @@ final class FcWorkers {
     String reason = "idle";
 
     boolean placed() { return placed; }
-    int mask() { return !placed ? 0 : replayOnly ? 1 : 3; }
+    int mask() { return !placed ? 0 : guestTrial ? 7 : replayOnly ? 1 : 3; }
 
     void reset() {
-        last = runqueue = -1;
+        last = runqueue = waits = -1;
+        guestMisses = 0;
         queuedMs = -1;
         retry = 0;
         misses = heavyMisses = queued = stalled = recovered = 0;
@@ -31,6 +35,7 @@ final class FcWorkers {
     private boolean release(long now, String why, long wait) {
         if (placed) retry = now + wait;
         reason = why;
+        guestMisses = 0;
         placed = false;
         misses = heavyMisses = queued = stalled = recovered = 0;
         return false;
@@ -40,6 +45,9 @@ final class FcWorkers {
         long dt = now - last, n = w[0] - frames, rec = w[4] - wall, busy = w[5] - cpu;
         long commands = w[6] - draws, waiting = w[7] - encoderWait;
         long tid = w.length >= 10 ? w[8] : 0, queue = w.length >= 10 ? w[9] : -1;
+        long currentWaits = w.length >= 11 ? w[10] : -1;
+        longWaits = waits >= 0 && currentWaits >= waits ? currentWaits - waits : -1;
+        waits = currentWaits;
         boolean continuous = tid > 0 && replayTid == tid && runqueue >= 0 && queue >= runqueue
                 && queue - runqueue <= (dt + 50) * 1000000L;
         queuedMs = continuous && n > 0 ? (queue - runqueue) / (n * 1e6f) : -1;
@@ -61,7 +69,29 @@ final class FcWorkers {
         // same camera cut. Wait for GPU headroom before trying again.
         if (gpuMs >= budget * .95f)
             return release(now, "gpu", 15000);
+        // Long waits on another game thread can persist while replay and the
+        // GPU finish early. Give game jobs more room on the fastest CPU tier
+        // without changing any guest thread, lock or scheduler priority.
+        boolean spare = gpuMs > 0 && gpuMs < budget * .75f && recordMs < budget * .70f
+                && encoderWaitMs < budget * .10f && drawsPerFrame > 0 && drawsPerFrame < 800;
+        if (placed && guestTrial && (!spare || count != 2))
+            return release(now, "renderer", 5000);
         if (!placed) {
+            boolean guest = now >= retry && spare && longWaits > 0 && longWaits <= n + 1
+                    && fps < limit * .90f && n * 1000f < dt * limit * .90f;
+            if (guest) {
+                misses = heavyMisses = queued = stalled = 0;
+                if (++guestMisses == 1) { sum = fps; return false; }
+                before = (sum + fps) / 2;
+                started = now;
+                sum = 0;
+                samples = recovered = guestMisses = 0;
+                reason = "guest";
+                placed = guestTrial = true;
+                return true;
+            }
+            guestMisses = 0;
+            guestTrial = false;
             // Require both observed frame progress and the HUD to show a drop.
             // After leaving a 30 fps menu the HUD can lag behind the new cap.
             // Waits for the encoder are part of recording time. Exclude them
@@ -106,6 +136,13 @@ final class FcWorkers {
         sum += fps;
         samples++;
         recovered = fps >= limit * .97f ? recovered + 1 : 0;
+        if (guestTrial) {
+            if (recovered >= 3) return release(now, "stable", 5000);
+            if (elapsed >= 2000 && sum / samples < before + limit * .03f)
+                return release(now, "no-gain", 30000);
+            if (elapsed >= 10000) return release(now, "timeout", 10000);
+            return true;
+        }
         if (recovered >= 8) return release(now, "stable", 5000);
         if (elapsed >= 4000 && sum / samples < before + limit * .03f)
             return release(now, "no-gain", 30000);

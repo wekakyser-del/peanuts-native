@@ -69,6 +69,7 @@ void peanuts_ovl_block(int slot, void *px, int w, int h, int stride);   // PEANU
 #pragma weak nxhost_fps_cap_set
 #pragma weak nxhost_fc_work
 #pragma weak nxhost_fc_pressure
+#pragma weak nxhost_fc_waits
 #pragma weak nxhost_fps_cap_status
 #pragma weak nxhost_input_device_player
 #pragma weak nxhost_input_device_first
@@ -587,7 +588,7 @@ static long cpu_max_khz(int c) {
 // replay and encoder under pressure. Do not constrain the game's other threads,
 // widen the OS mask, or undo a subsequent placement by Android or Use fast cores.
 static int fc_place(int tids[2], int mask) {
-    static cpu_set_t pool, before[2], placed[2];
+    static cpu_set_t pool, secondary, before[2], placed[2];
     static int ready, owner[2];
     if (mask && !ready) {
         long khz[CPU_SETSIZE], top = 0;
@@ -595,7 +596,13 @@ static int fc_place(int tids[2], int mask) {
         if (n > CPU_SETSIZE) n = CPU_SETSIZE;
         for (int i = 0; i < n; ++i) { khz[i] = cpu_max_khz(i); if (khz[i] > top) top = khz[i]; }
         CPU_ZERO(&pool);
-        for (int i = 0; top > 0 && i < n; ++i) if (khz[i] * 4 >= top * 3) CPU_SET(i, &pool);
+        CPU_ZERO(&secondary);
+        for (int i = 0; top > 0 && i < n; ++i) if (khz[i] * 4 >= top * 3) {
+            CPU_SET(i, &pool);
+            // Only exclude a distinctly faster tier. Keep at least two
+            // performance CPUs available to each renderer, checked below.
+            if (khz[i] * 100 <= top * 95) CPU_SET(i, &secondary);
+        }
         ready = 1;
     }
     int active = 0;
@@ -624,8 +631,9 @@ static int fc_place(int tids[2], int mask) {
         } else if (enable && !owner[i]) {
             cpu_set_t allowed;
             CPU_ZERO(&allowed);
+            const cpu_set_t *target = (mask & 4) ? &secondary : &pool;
             for (int k = 0; k < CPU_SETSIZE; ++k)
-                if (CPU_ISSET(k, &pool) && CPU_ISSET(k, &current)) CPU_SET(k, &allowed);
+                if (CPU_ISSET(k, target) && CPU_ISSET(k, &current)) CPU_SET(k, &allowed);
             if (CPU_COUNT(&allowed) >= 2 && !CPU_EQUAL(&allowed, &current)
                     && !sched_setaffinity(tid, sizeof allowed, &allowed)) {
                 before[i] = current; placed[i] = allowed; owner[i] = tid;
@@ -654,14 +662,16 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_fcWork(JNIEnv *env, jcla
     int64_t counts[8] = {0}; int tids[2];
     nxhost_fc_work(counts, tids, hints);
     if (nxhost_fc_pressure) nxhost_fc_pressure(counts + 6);
-    jlong snapshot[10];
+    jlong snapshot[11];
     for (int i = 0; i < 8; ++i) snapshot[i] = counts[i];
     int extended = (*env)->GetArrayLength(env, out) >= 10;
     if (extended) {
         snapshot[8] = tids[0];
         snapshot[9] = (hints & 1) ? -1 : fc_runqueue_ns(tids[0]);
     }
-    (*env)->SetLongArrayRegion(env, out, 0, extended ? 10 : 8, snapshot);
+    int waits = (*env)->GetArrayLength(env, out) >= 11;
+    if (waits) snapshot[10] = nxhost_fc_waits ? nxhost_fc_waits() : -1;
+    (*env)->SetLongArrayRegion(env, out, 0, waits ? 11 : extended ? 10 : 8, snapshot);
     return fc_place(tids, mask);
 }
 

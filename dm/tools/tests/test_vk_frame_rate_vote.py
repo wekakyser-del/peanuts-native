@@ -29,7 +29,7 @@ static int g_fg_on, cap, queries, polls, votes;
 static double voted;
 int nxhost_fps_limit_get(void);
 static void frame_rate(double period) { voted = period; votes++; }
-static void refresh_poll(void) { polls++; }
+static void refresh_poll(int rate) { (void)rate; polls++; }
 static void vote(double period) {
     struct { double period; } value = {period};
     const typeof(value) *it = &value;
@@ -58,10 +58,13 @@ int main(void) {
     check(0, 0, 1. / 60, 1. / 60); // opt out
     g_grid.last = g_last_desired = 1000;
     on = 1;
-    check(0, 0, 1. / 60, 1. / 40);
+    check(0, 0, 1. / 60, 1. / 120);
     assert(!g_grid.last && !g_last_desired);
     g_grid.last = 1500;
+    check(0, 0, 1. / 60, 1. / 120);
+    g_refresh_ns = 12500000; // 80 Hz panel
     check(0, 0, 1. / 60, 1. / 40);
+    g_refresh_ns = 8330000;
     assert(g_grid.last == 1500);
     engine = 45;
     check(0, 0, 1. / 60, 1. / 120);

@@ -101,7 +101,7 @@ final class Overlay {
     private long heatSampleAt, batteryAt, headroomAt;
     // The host lives through Activity recreation. Keep cap ownership with that host.
     private static final FcPerformance performance = new FcPerformance();
-    private final long[] work = new long[10];
+    private final long[] work = new long[11];
     private final FcLoad load = new FcLoad();
     private int hints;
     private final FcWorkers placement = new FcWorkers();
@@ -284,7 +284,7 @@ final class Overlay {
                     foreground && fresh && mask == 0 && count >= 0 && saved == lastSaved,
                     rate[0], rate[5], placement.recordMs, Prefs.fcAdaptive(ctx, titleId)
                             && GameUpscaler.mode(ctx, titleId) == 4,
-                    placement.queuedMs, placement.encoderWaitMs);
+                    placement.queuedMs, placement.encoderWaitMs, placement.drawsPerFrame);
             if (next != hints || mask != previousMask) count = Native.fcWork(work, next, mask);
             if (next != hints) {
                 hints = next;
@@ -292,10 +292,10 @@ final class Overlay {
             }
             if (workers != count || mask != previousMask) {
                 workers = count;
-                Native.note(String.format(Locale.ROOT, "[fc-workers] placed=%d reason=%s cpuLimit=%.2f fps=%.1f record_ms=%.1f cpu_ms=%.1f gpu_ms=%.1f draws=%d enc_wait_ms=%.1f mask=%d runqueue_ms=%.1f",
+                Native.note(String.format(Locale.ROOT, "[fc-workers] placed=%d reason=%s cpuLimit=%.2f fps=%.1f record_ms=%.1f cpu_ms=%.1f gpu_ms=%.1f draws=%d enc_wait_ms=%.1f mask=%d runqueue_ms=%.1f long_waits=%d",
                         workers, placement.reason, cpuLimit, fresh ? rate[0] : Float.NaN,
                         placement.recordMs, placement.cpuMs, fresh ? rate[5] : -1,
-                        placement.drawsPerFrame, placement.encoderWaitMs, mask, placement.queuedMs));
+                        placement.drawsPerFrame, placement.encoderWaitMs, mask, placement.queuedMs, placement.longWaits));
             }
         } else if (active) {
             fcSuspend();

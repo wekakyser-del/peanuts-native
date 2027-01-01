@@ -1052,10 +1052,22 @@ void dm_thread_describe(uint64_t id, char *buf, size_t n) {
 // The calling thread's time in guest waits since its last call (hle_nvn.c's [longframe] attribution): in all, the longest one, its kind and the name of the thread
 // that ended it ("host" for a host thread's signal, "timeout" when none did); SleepThread's sleeps; native HLE waits (a service's blocking call). 0 = not a guest thread
 static const char *const g_wkname[] = {"", "mutex", "condvar", "address", "sync"};
+#ifdef __ANDROID__
+// One observation per present. Count a long condition wait ending in
+// another guest's signal, excluding sleeps, timeouts and fence waits.
+static _Atomic uint64_t g_slow_conditions;
+__attribute__((visibility("default"))) int64_t nxhost_fc_waits(void) {
+    return atomic_load_explicit(&g_slow_conditions, memory_order_relaxed);
+}
+#endif
 int dm_guest_wait_take(uint64_t *total_ns, uint64_t *max_ns, uint64_t *sleep_ns, uint64_t *native_ns, char *what, size_t n) {
     thr_t *t = pthread_getspecific(g_keythr); if (!t) return 0;
     pthread_mutex_lock(&G);
     *total_ns = t->gw_ns; *max_ns = t->gw_max_ns; *sleep_ns = t->gsl_ns; *native_ns = t->gnat_ns; t->gsl_ns = t->gnat_ns = 0;
+#ifdef __ANDROID__
+    if (t->gw_max_kind == 2 && t->gw_max_by && t->gw_max_ns >= 25000000ull)
+        atomic_fetch_add_explicit(&g_slow_conditions, 1, memory_order_relaxed);
+#endif
     if (n && t->gw_max_ns < 20000000ull) what[0] = 0;   // (only a long wait is named: the presenting thread calls this every frame)
     else if (n) {
         thr_t *by = t->gw_max_by ? h_peek(t->gw_max_by, O_THREAD) : NULL; char nb[48]; int k = t->gw_max_kind >= 0 && t->gw_max_kind <= 4 ? t->gw_max_kind : 0;

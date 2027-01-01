@@ -156,7 +156,7 @@ public final class FcPerformanceJvmTest {
 
     private static final class Trial {
         final FcWorkers workers = new FcWorkers();
-        final long[] work = new long[10];
+        final long[] work = new long[11];
         long now;
         boolean tick(boolean allow, int cap, int fps, int frames, int recording, int cpu, int gpu, int count) {
             work[0] += frames;
@@ -210,6 +210,58 @@ public final class FcPerformanceJvmTest {
         assert t.workers.mask() == 3; // ordinary scene
         t.work[6] = -1;
         assert !t.drop() && t.workers.mask() == 0;
+    }
+
+    private static void guestWaits() {
+        for (int scenario = 0; scenario < 10; scenario++) {
+            Trial t = new Trial();
+            for (int i = 0; i <= 2; i++) {
+                t.work[6] += (scenario == 1 ? 1200 : 450) * 15;
+                t.work[10] = scenario == 2 ? -1 : scenario == 3 ? 3 : i * 3;
+                boolean placed = t.tick(true, 40, 30, 15, 11, 8, scenario == 4 ? 20 : 12, 0);
+                assert placed == (i == 2 && (scenario == 0 || scenario >= 5));
+            }
+            if (!t.workers.placed()) continue;
+            assert t.workers.mask() == 7 && t.workers.reason.equals("guest");
+            if (scenario == 0) {
+                for (int i = 0; i < 4; i++) {
+                    t.work[6] += 450 * 15;
+                    assert t.tick(true, 40, 30, 15, 11, 8, 12, 2) == (i < 3);
+                }
+                assert t.workers.reason.equals("no-gain");
+            } else if (scenario == 9) {
+                for (int i = 0; i < 3; i++) {
+                    t.work[6] += 450 * 20;
+                    assert t.tick(true, 40, 40, 20, 11, 8, 12, 2) == (i < 2);
+                }
+                assert t.workers.reason.equals("stable");
+            } else {
+                t.work[6] += 450 * 15;
+                assert !t.tick(scenario != 5, 40, 30, 15, scenario == 6 ? 19 : 11,
+                        8, scenario == 7 ? 21 : 12, scenario == 8 ? 1 : 2);
+            }
+            assert t.workers.mask() == 0;
+        }
+    }
+
+    private static void heavyCamera() {
+        FcLoad l = new FcLoad();
+        int expected = FcLoad.HEAVY | FcLoad.LINEAR;
+        for (int i = 0; i <= 32; i++)
+            assert l.sample(i*500, i*15, 40, false, true, 30, 21, 17, true, 1, 1, 1600)
+                    == (i >= 2 && i < 32 ? expected : 0);
+        for (int scenario = 0; scenario < 5; scenario++) {
+            l.reset();
+            for (int i = 0; i < 3; i++)
+                assert l.sample(i*500, i*15, 40, false, true, 30, scenario == 1 ? 12 : 21,
+                        17, scenario != 2, 1, 1, scenario == 3 ? 450 : 1600)
+                        == (i == 2 && (scenario == 0 || scenario == 4) ? expected : 0);
+            if (scenario == 0) for (int i = 3; i <= 5; i++)
+                assert l.sample(i*500, i*15, 40, false, true, 30, 11, 12, true, 1, 1, 440)
+                        == (i < 5 ? expected : 0);
+            if (scenario == 4)
+                assert l.sample(1500, 45, 30, true, true, 30, 21, 17, true, 1, 1, 1600) == FcLoad.MENU;
+        }
     }
 
     private static void checkWorkers() {
@@ -296,6 +348,8 @@ public final class FcPerformanceJvmTest {
         assert load.sample(4500, 169, 30, true, false, 30, 10, 12, false) == 0;
         for (int i = 0; i <= 8; i++)
             assert load.sample(5000+i*500, 184+i*30, 60, false, true, 60, 6, 7, false) == 0;
+        guestWaits();
+        heavyCamera();
         idleMenu();
         runqueue();
         checkWorkers();

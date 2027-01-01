@@ -906,11 +906,11 @@ static void frame_rate(double period) {
 }
 void vka_present_rates(int *fps, double *hz) { if (fps) *fps = g_fps_set; if (hz) *hz = g_refresh_ns ? 1e9 / (double)g_refresh_ns : 0; }   // the pace line (vka_perf.c)
 static int g_fg_on;   // frame generation on (present thread): its generated frames follow the panel's refresh (vka_framegen.c), so the refresh is read on while it runs
-static void refresh_poll(void) {
+static void refresh_poll(int engine_rate) {
     if (!V.display_timing || !vk.vkGetRefreshCycleDurationGOOGLE) return;
-    // After a window frame rate change every 30 presents until 300; with frame generation on also every 240 after that (the panel may change on its own: LTPO, thermal)
+    // Continue checking for panel changes during engine pacing and frame generation.
     static unsigned slow;
-    if (g_refresh_n ? ++g_refresh_n % 30 : !g_fg_on || ++slow % 240) return;
+    if (g_refresh_n ? ++g_refresh_n % 30 : (!g_fg_on && !engine_rate) || ++slow % 240) return;
     VkRefreshCycleDurationGOOGLE rc;
     // A reading within 1 % of the last is the same refresh (the driver's estimate drifts by 0.01-0.02 Hz: 60.22 / 60.23 / 60.24 Hz): taken without a line, and the chain of
     // desired present times goes on; before 2026-11-03 each drift logged a line and restarted the chain (one frame paced from "now" instead of its slot)
@@ -1019,8 +1019,9 @@ static int present_one(const pq_item *it) {
     extern _Atomic int vka_fc_hints;
     static int was_linear;
     static uint64_t trial_end;
-    if (!(atomic_load_explicit(&vka_fc_hints, memory_order_relaxed) & 4)) trial_end = 0;
-    else if (!trial_end) trial_end = t0 + 10000000000ull;
+    int hints = atomic_load_explicit(&vka_fc_hints, memory_order_relaxed);
+    if (!(hints & 4)) trial_end = 0;
+    else if (!trial_end) trial_end = t0 + ((hints & 16) ? 15000000000ull : 10000000000ull);
     int linear_trial = sgsr && !fsr && t0 < trial_end
                        && !VKA_ENV("DM_VK_PRESENT_NEAREST", 0)
                        && (blit > 0 || rot_rotates(g_pre) || vka_swap_rb() || (ownfmt && g_sview[idx]));
@@ -1080,7 +1081,11 @@ static int present_one(const pq_item *it) {
                 engine_rate = lim = cap;
         }
         if (lim > 0 && vote_period < 1.0 / lim) vote_period = 1.0 / lim;
-        vote_period = vkpanel_cap_vote(vote_period, lim, g_refresh_ns);
+        // A 40 Hz fixed-source vote sometimes produced alternating two- and
+        // four-refresh holds on a measured 120 Hz panel. Ask Android for the
+        // panel rate while still scheduling game frames three ticks apart.
+        vote_period = engine_rate == 40 && g_refresh_ns >= 8200000 && g_refresh_ns <= 8475000
+                ? 1.0 / 120 : vkpanel_cap_vote(vote_period, lim, g_refresh_ns);
     }
     static int last_engine_rate;
     if (engine_rate != last_engine_rate) {
@@ -1089,7 +1094,7 @@ static int present_one(const pq_item *it) {
         last_engine_rate = engine_rate;
         VLOG("engine presentation rate %d fps (0 follows the original interval)", engine_rate);
     }
-    frame_rate(vote_period); refresh_poll();
+    frame_rate(vote_period); refresh_poll(engine_rate);
     // PEANUTS end
     // The frame done on the GPU before the queue lock is taken: a submission that waits for a timeline value still pending can block inside vkQueueSubmit until it is
     // signalled (Turnip on KGSL emulates timeline semaphores: 25-35 ms a frame with the lock held, so every replay submission behind it waited; Ocarina of Time's note).
