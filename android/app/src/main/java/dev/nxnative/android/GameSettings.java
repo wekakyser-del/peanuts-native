@@ -214,7 +214,7 @@ final class GameSettings {
                                 "Keep menus at 30 fps even when idle."));
                 picture.add(new Ui.Setting(a, "🎨", "Adaptive SGSR", null)
                         .toggle(a, Prefs.fcAdaptive(a, id), (b, on) -> Prefs.fcAdaptive(a, id, on))
-                        .says("Temporarily use softer bilinear output for up to 10 seconds, or 15 seconds in draw-heavy scenes. Requires SGSR 1.",
+                        .says("Temporarily use softer bilinear output for up to 10 seconds, or up to 45 seconds while heavy scenes keep dropping frames. Requires SGSR 1.",
                                 "Keep the selected upscaler throughout the match."));
             }
         }

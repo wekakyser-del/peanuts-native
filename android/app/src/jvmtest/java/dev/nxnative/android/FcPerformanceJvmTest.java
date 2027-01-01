@@ -244,12 +244,40 @@ public final class FcPerformanceJvmTest {
         }
     }
 
+    private static void steadyPlay() {
+        for (int cap : new int[]{40, 45, 60}) {
+            for (int cause = 0; cause < 9; cause++) {
+                FcLoad l = new FcLoad();
+                int n = cap / 2;
+                for (int i = 0; i <= 6; ++i) {
+                    int h = l.sample(i*500, n*i, cap, false, true, cap, 11, 10, false, 1, 1, 460);
+                    assert ((h & FcLoad.STEADY) != 0) == (i >= 4 && cap != 60);
+                }
+                int h = l.sample(3500, n*7 - (cause == 0 ? 5 : 0), cap, false, cause != 1,
+                        cause == 2 ? 32 : cap, cause == 3 ? 19 : 11, cause == 4 ? 16 : 10,
+                        true, cause == 5 ? 5 : cause == 6 ? -1 : 1, cause == 7 ? 3 : 1, cause == 8 ? 950 : 460);
+                assert (h & FcLoad.STEADY) == 0;
+                l.reset();
+                assert l.sample(4000, n*8, cap, false, true, cap, 11, 10, false, 1, 1, 460) == 0;
+            }
+        }
+    }
+
     private static void heavyCamera() {
         FcLoad l = new FcLoad();
         int expected = FcLoad.HEAVY | FcLoad.LINEAR;
-        for (int i = 0; i <= 32; i++)
+        for (int i = 0; i <= 94; i++)
             assert l.sample(i*500, i*15, 40, false, true, 30, 21, 17, true, 1, 1, 1600)
+                    == (i >= 2 && i < 92 ? expected : 0);
+        // A large draw count alone must not extend the 15-second trial.
+        l.reset();
+        for (int i = 0; i <= 32; i++)
+            assert l.sample(i*500, i*15, 40, false, true, i > 20 ? 40 : 30, 21, 17, true, 1, 1, 1600)
                     == (i >= 2 && i < 32 ? expected : 0);
+        l.reset();
+        for (int i = 0; i <= 40; i++)
+            assert l.sample(i*500, i*15, 40, false, true, 30, 21, 17, i < 39, 1, 1, 1600)
+                    == (i >= 2 && i < 39 ? expected : 0);
         for (int scenario = 0; scenario < 5; scenario++) {
             l.reset();
             for (int i = 0; i < 3; i++)
@@ -350,6 +378,7 @@ public final class FcPerformanceJvmTest {
             assert load.sample(5000+i*500, 184+i*30, 60, false, true, 60, 6, 7, false) == 0;
         guestWaits();
         heavyCamera();
+        steadyPlay();
         idleMenu();
         runqueue();
         checkWorkers();

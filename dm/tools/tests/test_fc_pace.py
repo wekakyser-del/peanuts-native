@@ -9,6 +9,20 @@ spec.loader.exec_module(fc)
 
 
 class Pace(unittest.TestCase):
+    def test_floor_requests(self):
+        def pace(n, fps, floor):
+            return (f'pace up to frame {n} (5.0 s): interval 1 100 %; {fps} fps; GPU busy p50/p90 11/23 ms; '
+                    f'GPU clock floor {floor}')
+
+        _, rows = fc.analyze([
+            '[fc-mode] scene=play target=40', pace(180, 36, 'KGSL 0 %'),
+            pace(370, 35, 'KGSL 100 %'), pace(570, 40, 'not available'),
+            '[fc-mode] scene=menu target=30', pace(700, 22, 'KGSL 100 %'),
+        ], 0)
+        report = fc.describe(rows['40'])
+        self.assertIn('KGSL 100% requests=1/2', report)
+        self.assertIn('below 90% of cap=1/3', report)
+
     def test_panel_samples(self):
         def pace(n):
             return f'pace up to frame {n} (5.0 s): interval 1 100 %; 40 fps; GPU busy p50/p90 9/12 ms'

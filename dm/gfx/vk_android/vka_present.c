@@ -1021,7 +1021,7 @@ static int present_one(const pq_item *it) {
     static uint64_t trial_end;
     int hints = atomic_load_explicit(&vka_fc_hints, memory_order_relaxed);
     if (!(hints & 4)) trial_end = 0;
-    else if (!trial_end) trial_end = t0 + ((hints & 16) ? 15000000000ull : 10000000000ull);
+    else if (!trial_end) trial_end = t0 + ((hints & 16) ? 45000000000ull : 10000000000ull);
     int linear_trial = sgsr && !fsr && t0 < trial_end
                        && !VKA_ENV("DM_VK_PRESENT_NEAREST", 0)
                        && (blit > 0 || rot_rotates(g_pre) || vka_swap_rb() || (ownfmt && g_sview[idx]));

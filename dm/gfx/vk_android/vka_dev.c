@@ -1195,7 +1195,7 @@ void vka_floor_span(uint64_t frame, uint64_t ns) {           // the completion t
 uint64_t vka_floor_span_of(uint64_t frame) { unsigned k = frame % FSPAN; return atomic_load(&g_fspan_f[k]) == frame ? atomic_load(&g_fspan[k]) : 0; }   // 0 = not in (vka_perf.c DM_VK_ADPF_SPAN)
 static int cmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 static int g_kg_host;   // KGSL host DCVS: only "highest" (1) or default governor (0)   // PEANUTS: #506
-_Atomic int vka_fc_hints;   // FcLoad: 1 = menu, 2 = sustained light play, 4 = linear output, 8 = batch under CPU contention, 16 = heavy draw trial
+_Atomic int vka_fc_hints;   // FcLoad: 1 = menu, 2 = sustained light play, 4 = linear output, 8 = batch under CPU contention, 16 = heavy draw trial, 32 = steady paced play
 static int floor_auto(int top, uint64_t f) {
     static int cur = -1; static uint64_t last_f, changed_f;
     if (cur < 0 || cur > top) cur = top;
@@ -1204,8 +1204,12 @@ static int floor_auto(int top, uint64_t f) {
     uint64_t v[30]; int n = 0;
     for (uint64_t g = f > 3 ? f - 3 : 0; g > 0 && g + 34 > f && n < 30; g--) { unsigned k = g % FSPAN; if (atomic_load(&g_fspan_f[k]) == g && atomic_load(&g_fspan[k])) v[n++] = atomic_load(&g_fspan[k]); }
     if (n < 20) return cur;
+    // Check before sorting. Two of the latest three completed frames
+    // over budget can end a governor trial before the p90 catches up.
+    uint64_t period = vka_floor_period_ns();
+    int late = (v[0] >= period) + (v[1] >= period) + (v[2] >= period) >= 2;
     qsort(v, n, sizeof *v, cmp_u64);
-    double p90 = v[n * 9 / 10] / 1e6, per = vka_floor_period_ns() / 1e6;
+    double p90 = v[n * 9 / 10] / 1e6, per = period / 1e6;
     int was = cur;
     g_p90_sum += p90; g_p90_n++;
     // KGSL host DCVS accepts only 0 (governor) and 1 (highest); stepping by 25 keeps the GPU at highest through 75/50/25,   // PEANUTS: #506
@@ -1227,14 +1231,30 @@ static int floor_auto(int top, uint64_t f) {
         if (hold_until > retry) hold_until = retry;
         if (backoff > 300) backoff = 300;
     }
+    // On highest-only KGSL a fixed 5 ms margin on the p90 held the
+    // highest clock request for nearly all paced play. Try the governor
+    // only with measured headroom and stable frame delivery. The standard
+    // boost rule below always wins, even during a trial.
+    static uint64_t retry_f;
+    static int probing;
+    int steady = host_bin && (hints & 32) && per >= 22 && per <= 25.1;
+    int rescue = probing && host_bin && !menu && (late || (!steady && p90 >= per - lo));
+    if (steady && !probing && cur && !late && f >= retry_f && f >= hold_until
+            && f - changed_f >= 60 && v[n / 2] / 1e6 < per * .84 && p90 < per * .97
+            && p90 >= per - lo && lo == 5.0) {
+        cur = 0;
+        probing = 1;
+        lowered_f = f;
+    }
     int step = host_bin ? top : 25;   // PEANUTS: #506
     // PEANUTS: on "highest only" kernels the raise waits until the frames run over the period (DM_VK_GPU_FLOOR_OVER, ms, default 0.5): at the governor's own
     // clock a frame's span sits just under the period (Super Mario Bros. Wonder's map on the Thor: 9 ms at 680 MHz, 15.8 ms at 550, 59.3 fps either way), so the
     // raise within 1 ms of the period sent it straight back to the highest clock and the floor never left it (2026-11-30)
-    if (host_bin ? p90 > per + VKA_ENVF("DM_VK_GPU_FLOOR_OVER", 0.5) : p90 > per - 0.5) cur = top;
-    else if (host_bin) { if (p90 < per - lo && f - changed_f >= 60 && f >= hold_until) { cur = 0; lowered_f = f; } }
+    if (rescue || (host_bin ? p90 > per + VKA_ENVF("DM_VK_GPU_FLOOR_OVER", 0.5) : p90 > per - 0.5)) cur = top;
+    else if (host_bin) { if (!probing && p90 < per - lo && f - changed_f >= 60 && f >= hold_until) { cur = 0; lowered_f = f; } }
     else if (p90 > per - hi) cur = cur + step > top ? top : cur + step;   // PEANUTS: #506
     else if (p90 < per - lo && f - changed_f >= 60 && f >= hold_until) { cur = cur - step < 0 ? 0 : cur - step; lowered_f = f; }
+    if (probing && (cur || !steady || !top)) { probing = 0; retry_f = f + 900; }
     if (cur > was && lowered_f && f - lowered_f < 300) { hold_until = f + backoff; backoff = backoff * 2 > 4800 ? 4800 : backoff * 2; lowered_f = 0; }
     if (lowered_f && f - lowered_f > 600) { backoff = 300; lowered_f = 0; }   // a step down that held
     if (cur != was) { changed_f = f; if (VKA_ENV("DM_VK_GPU_FLOOR_LOG", 0)) VLOG("GPU clock floor %d -> %d %%: frame %llu, span p90 %.1f ms of %.1f", was, cur, (unsigned long long)f, p90, per); }

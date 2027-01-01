@@ -11,6 +11,7 @@ import re
 from statistics import median
 
 PACE = re.compile(r'pace up to frame (\d+) \(([\d.]+) s\).*?; ([\d.]+) fps; GPU busy p50/p90 ([\d.]+)/')
+FLOOR = re.compile(r'GPU clock floor KGSL (\d+) %')
 COST = re.compile(r'pace cost up to frame (\d+).*?texture prepare ([\d.]+)')
 WAIT = re.compile(r'waited for a core ([\d.]+)')
 
@@ -56,6 +57,10 @@ def analyze(lines, warmup):
                 elapsed += float(m[2])
                 if elapsed >= warmup * 60 and group in ('40', '45', '60', '30'):
                     sample = {'fps': float(m[3]), 'gpu': float(m[4])}
+                    floor = FLOOR.search(line)
+                    if floor:
+                        sample['floor'] = int(floor[1])
+                    sample['miss'] = sample['fps'] < int(group) * .9
                     samples[group].append(sample)
                     if stable_from is None:
                         stable_from = int(frame)
@@ -94,6 +99,12 @@ def describe(rows):
         values = [r[key] for r in rows if key in r and r[key] >= 0]
         if values:
             out.append(f'{key}={median(values):.3f}')
+    floors = [r['floor'] for r in rows if 'floor' in r]
+    if floors:
+        out.append(f'KGSL 100% requests={floors.count(100)}/{len(floors)}')
+    misses = [r['miss'] for r in rows if 'miss' in r]
+    if misses:
+        out.append(f'below 90% of cap={sum(misses)}/{len(misses)}')
     panel = [r['panel'] for r in rows if 'panel' in r]
     if panel:
         counts = [sum(column) for column in zip(*panel)]

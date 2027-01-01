@@ -594,7 +594,7 @@ void vka_enc_start(VkCommandBuffer cb) {
     { int bt = (hints & 8) ? VKA_ENV("DM_VK_ENC_BATCH", 8192) : VKA_ENV("DM_VK_ENC_BATCH", 4096);
       g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }
     { int us = (hints & 1) ? VKA_ENV("DM_VK_ENC_SPIN", 0) :
-               (hints & (2 | 8)) ? VKA_ENV("DM_VK_ENC_SPIN", 50) : VKA_ENV("DM_VK_ENC_SPIN", 200);
+               (hints & (2 | 8 | 32)) ? VKA_ENV("DM_VK_ENC_SPIN", 50) : VKA_ENV("DM_VK_ENC_SPIN", 200);
        atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
     atomic_store(&g_ecb, cb);
