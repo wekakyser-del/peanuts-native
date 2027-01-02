@@ -27,7 +27,7 @@ enum { NSLOT = 8 };
 enum { NCHUNK = 32 };
 static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; VkFence vf; int vf_on; } g_slot[NSLOT];   // vf: set when its commit had no timeline signal (vf_on)   // x: the command buffers a submission goes on in once it hands its first part to the queue (chunk)
 static unsigned g_slot_i;
-static int g_heavy_pass;
+static int g_heavy_pass, g_first_draws, g_early_credit;
 static int g_chunk_draws = -1, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, parts this submission, draws at its part's start
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
@@ -602,8 +602,11 @@ void vka_rp_sub_begin(uint64_t reserved) {   // PEANUTS: known before texture pr
     // the Wild's field on the Thor (Turnip): 47.2 -> 52.5 fps, head 3.4 -> 1.9 ms, GPU clock 615 -> 680 MHz; 64 for the in-pass split was worse (39 fps), 100 and 250 a
     // little worse than 150 (2026-11-21)
     extern _Atomic int vka_fc_hints;
-    g_heavy_pass = (atomic_load_explicit(&vka_fc_hints, memory_order_relaxed) & 16) != 0;
-    g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 150);   // live: from the next submission
+    int hints = atomic_load_explicit(&vka_fc_hints, memory_order_relaxed);
+    g_heavy_pass = (hints & 16) != 0;
+    g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 150);
+    g_first_draws = (hints & 64) ? VKA_ENV("DM_VK_CHUNK", 96) : g_chunk_draws;
+    g_early_credit = 0;   // live: from the next submission
     g_nx = 0; g_chunk_d0 = g_stat_draws;
     g_t_begin += now_ns() - tb0;
 }
@@ -692,12 +695,21 @@ static inline void chunk_check(void) {
     }
     if (!g_cb || g_nx >= NCHUNK) return;   // no part left: chunk() would do nothing and leave the draw count, so every later draw would end its pass
     uint64_t in = g_stat_draws - g_chunk_d0;
-    if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); return; }
+    // Only bring forward an existing pass boundary. Count those draws
+    // towards the next part so later submissions stay on the same cadence.
+    int credit = g_nx == 1 ? g_early_credit : 0;
+    int target = g_nx ? g_chunk_draws + credit : g_first_draws;
+    if (target > 0 && in >= (uint64_t)target && vka_rp_split_ok(&S.rt, S.has_rt)) {
+        if (!g_nx && g_first_draws < g_chunk_draws && in < (uint64_t)g_chunk_draws)
+            g_early_credit = g_chunk_draws - (int)in;
+        vka_rp_end(); chunk(); return;
+    }
     // Keep the first GPU handoff and all natural pass boundaries. In a
     // long pass reduce forced tile stores/reloads after the first part.
     // Separate environment sites preserve live user overrides.
     int cp = g_heavy_pass && g_nx ? VKA_ENV("DM_VK_CHUNK_PASS", 300)
                                   : VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT);
+    if (credit && cp == VKA_CHUNK_PASS_DEFAULT && VKA_ENV("DM_VK_CHUNK_PASS", 0) == 0) cp += credit;
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {
         uint32_t w = 0, h = 0; int dep = vka_rp_depth(&w, &h);
         if ((uint64_t)w * h >= (16ull << 20)) return;   // a 6400x6400 ink map costs ~400 MB to store and load on a tiler: never split it mid-pass for chunking

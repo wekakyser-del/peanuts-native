@@ -201,7 +201,7 @@ typedef struct view_ent { struct view_ent *next; VkImageView v; VkFormat f; VkIm
 #define VKA_SMAP_IM vka_img
 #include "vka_smap.h"
 static vksm g_smap;   // (under g_tmu) texture serial -> image; the entry's im NULL = a texture that has no image (format refused)
-static vka_img **g_live; static int g_nlive, g_livecap; static uint64_t g_live_gen;   // g_live_gen: raised when an image joins or leaves g_live (vka_tex_prepare's sorted list)
+static vka_img **g_live; static int g_nlive, g_livecap; static uint64_t g_live_gen;   // g_live_gen: membership of the storage lookup in vka_tex_prepare
 // Live images (2026-11-10): the list (g_live), each image's place in it and chains by storage address (vka_livemap.h). A new texture looked for an image of its storage and
 // shape (vka_tex_get, same_shape) and for a GPU-written image over its storage (gpu_image_over) by walking every live image, and an image that went was looked for in the list
 // the same way: Mario Kart World's race starts make 750-1,100 textures in one frame beside 2,600 live images, 2-6 million image reads, in frames where the replay thread
@@ -209,8 +209,54 @@ static vka_img **g_live; static int g_nlive, g_livecap; static uint64_t g_live_g
 #define VKA_LIVE_T vka_img
 #include "vka_livemap.h"
 static vkl_index g_lvx;   // (under g_tmu)
-static void live_add(vka_img *im) { if (vkl_add(&g_live, &g_nlive, &g_livecap, &g_lvx, im)) g_live_gen++; }   // caller holds g_tmu
-static void live_del(vka_img *im) { if (vkl_del(g_live, &g_nlive, &g_lvx, im)) g_live_gen++; }                // caller holds g_tmu; nothing when im is not live
+// Two conservative sets of live slots, both under g_tmu. Walk set bits in
+// the original order. Any slots beyond the bitmaps use the original scan.
+enum { TEX_SLOTS = 65536 };
+typedef struct { uint64_t bits[TEX_SLOTS / 64]; } tex_slots;
+static tex_slots g_refresh_slots, g_storage_slots;
+static void slot_mark(tex_slots *set, int i, int on) {
+    if ((unsigned)i >= TEX_SLOTS) return;
+    uint64_t bit = 1ull << (i & 63);
+    if (on) set->bits[i >> 6] |= bit;
+    else set->bits[i >> 6] &= ~bit;
+}
+static int slot_next(const tex_slots *set, int i, int count) {
+    if (!set || i >= count || i >= TEX_SLOTS) return i;
+    unsigned w = (unsigned)i >> 6;
+    uint64_t bits = set->bits[w] & (~0ull << (i & 63));
+    while (!bits) {
+        if (++w * 64 >= (unsigned)count) return count;
+        if (w * 64 >= TEX_SLOTS) return TEX_SLOTS;
+        bits = set->bits[w];
+    }
+    int next = (int)(w * 64) + __builtin_ctzll(bits);
+    return next < count ? next : count;
+}
+static void refresh_note(vka_img *im) { slot_mark(&g_refresh_slots, im->live_ix - 1, 1); }
+// Storage and sparse-pool addresses are fixed for an image's lifetime.
+// A mirror can promote an empty image later. Ownership is checked at use.
+static int storage_candidate(const vka_img *im) { return im->mem && im->from_mem && !im->vpool; }
+static void storage_note(vka_img *im) {
+    if (im->live_ix && storage_candidate(im)) {
+        slot_mark(&g_storage_slots, im->live_ix - 1, 1);
+        g_live_gen++;
+    }
+}
+static void live_add(vka_img *im) {
+    if (!vkl_add(&g_live, &g_nlive, &g_livecap, &g_lvx, im)) return;
+    refresh_note(im);
+    slot_mark(&g_storage_slots, im->live_ix - 1, 0);
+    // img_first_use establishes from_mem just after insertion.
+}
+static void live_del(vka_img *im) {
+    int i = im->live_ix - 1;
+    if (!vkl_del(g_live, &g_nlive, &g_lvx, im)) return;
+    if (storage_candidate(im)) g_live_gen++;
+    if (i < g_nlive) {   // the last live slot moved into the hole
+        refresh_note(g_live[i]);
+        slot_mark(&g_storage_slots, i, storage_candidate(g_live[i]));
+    }
+}
 static vka_img *live_first(const uint8_t *mem, int *k) { return vkl_first(g_live, g_nlive, &g_lvx, mem, k); }   // the live images whose storage starts at mem: the first, then live_next
 static vka_img *live_next(const vka_img *im, const uint8_t *mem, int *k) { return vkl_next(g_live, g_nlive, &g_lvx, im, mem, k); }
 static vksm g_cpuw;   // (under g_tmu) serials the CPU wrote before their image existed (a set: vksm with no images)
@@ -2480,7 +2526,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
                 im->d.flags |= NVN_TEXTURE_FLAGS_LINEAR;
                 if (!im->d.stride) im->d.stride = vs ? vs : 7680;
                 im->track = 1;
-                im->gpu_owned = 0;
+                im->gpu_owned = 0; refresh_note(im);
                 for (int id = 0; id < g_ntreg; id++) {   // PEANUTS(upstream-candidate)
                     treg_ent *te = treg_at(id);
                     if (te->t.serial == t->serial) {
@@ -2511,7 +2557,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             im = o; if (im->linger) linger_take(im); else im->refs++;   // PEANUTS: a lingering image's reference becomes this texture's (linger_keep)
             int revived = im->pdead;
             if (revived) {
-                im->pdead = 0; im->track = (im->mode == ST_TRACK);
+                im->pdead = 0; im->track = (im->mode == ST_TRACK); refresh_note(im);
                 im->serial = t->serial;
             }
             if (t->pool && (im->pool != t->pool || revived)) { uint64_t fin = nvn_pool_fin(), g = nvn_pool_live(t->pool, NULL, NULL); if (g) { im->pool = t->pool; im->pfin = fin; im->pgen = g; } } }
@@ -2558,6 +2604,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             // Its first content through the upload batch when cb is the replay's (vka_dev.c "Upload batches"): staging that retires on the batch's own completion
             VkCommandBuffer ucb = !ds_here(im, cb) && cb && cb == vka_rp_cb() && vka_up_on() ? vka_up_begin() : VK_NULL_HANDLE;
             img_first_use(im, t, ucb ? ucb : cb, mode);
+            storage_note(im);
             if (ucb) { vka_up_point(vka_up_cur(ucb)); vka_up_end(); }   // (an upload of many pieces, upload_mt, checks the batch budget only here)
             throttle = ucb != VK_NULL_HANDLE;
         }
@@ -3240,7 +3287,7 @@ int vka_tex_mirror_mip(const p_copy_t2t *c, vka_img *s, vka_img *d) {   // calle
         mirror_mip_storage(c->src, s, sl, sz0, &c->sr, 0, sp_all) && mirror_mip_storage(c->dst, d, dl, dz0, &c->dr, 1, sp_all) &&
         !nvn_tex_mirror_t2t(c->src, sl, sz0, &c->sr, c->dst, dl, dz0, &c->dr)) {
 // PEANUTS(upstream-candidate) end
-        d->from_mem = 1;
+        if (!d->from_mem) { d->from_mem = 1; storage_note(d); }
         // Tracked images see the mirror's dirty pages; WriteTexels images already have the VkImage copy. A previously empty / fill-once image starts following storage.
         if (!d->track && !d->wt) redo_add_locked(d);
         if (atomic_load_explicit(&vka_rb_track, memory_order_relaxed)) rb_written_locked(d);
@@ -4866,7 +4913,7 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
         tex_t t = {0}; t.serial = im->serial; t.d = im->d; t.L = im->L; t.mem = (uint8_t *)im->mem;
         nvn_tex_layout(&t.d, &t.L);
         if (im->vtrack) { sparse_refresh(im, cb); g_reup++; n_up++; continue; }
-        if (!im->wt && !im->track && (im->span = nvn_dirty_span(t.mem, t.L.size))) im->track = 1;
+        if (!im->wt && !im->track && (im->span = nvn_dirty_span(t.mem, t.L.size))) { im->track = 1; refresh_note(im); }
         if (im->track) upload_tracked(im, &t, cb); else upload_fill(im, &t, cb);
         g_reup++; n_up++;
     }
@@ -4937,7 +4984,8 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
             if (keep) {
                 if (by_gen != g_live_gen) {
                     nall = 0;
-                    for (int j = 0; j < g_nlive; j++) if (g_live[j]->mem) by[nall++] = g_live[j];
+                    for (int j = slot_next(&g_storage_slots, 0, g_nlive); j < g_nlive; j = slot_next(&g_storage_slots, j + 1, g_nlive))
+                        if (storage_candidate(g_live[j])) by[nall++] = g_live[j];
                     qsort(by, (size_t)nall, sizeof *by, img_by_mem);
                     if (endcap < nall) {
                         uint64_t *next = realloc(ends, (size_t)bycap * sizeof *ends);
@@ -5010,8 +5058,14 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
     static int g_wbf_wait; static uint64_t g_wbf_up, g_wbf_waits; int g_wbf_on = VKA_ENV("DM_VK_WB_FOLLOW", 1) != 0; uint64_t done = vka_done();   // g_wbf_wait: a GPU-written linear texture waited for its copy-back in the last scan
     int full_scan = now != seen || vnow != vseen || vid_new;   // (else the scan runs only for the images that waited for a copy-back: vka_wbfollow.h wbf_visit)
     if (full_scan || g_wbf_wait) {
+        // Pool retirement and video discovery can affect untracked images.
+        // New slots and promotions are always visited at the next full scan.
+        static uint64_t fin_seen;
+        uint64_t fin = nvn_pool_fin();
+        const tex_slots *slots = (ve != ve_seen || fin != fin_seen) ? NULL : &g_refresh_slots;
+        if (full_scan) fin_seen = fin;
         seen = now; vseen = vnow; vw_seen = vw; ve_seen = ve; g_wbf_wait = 0;
-        for (int i = 0; i < g_nlive; i++) {
+        for (int i = slot_next(slots, 0, g_nlive); i < g_nlive; i = slot_next(slots, i + 1, g_nlive)) {
             vka_img *im = g_live[i];
             if (!wbf_visit(full_scan, im->wbf_waiting)) continue;
             im->wbf_waiting = 0;   // (set again below while it still waits)
@@ -5034,6 +5088,11 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
                     VLOG("texture serial %llu: late video pool detection in prepare, marked linear (stride %u)", (unsigned long long)im->serial, vs);
                 }
             }
+            if (!im->is_video && !im->vbind && !im->vtrack && !im->track) {
+                slot_mark(&g_refresh_slots, i, 0);
+                continue;
+            }
+            if (!slots) refresh_note(im);
             if (im->is_video && im->mem) {
                 uint64_t vg = dm_codec_video_gen(im->mem);
                 if (vg != im->vgen) {

@@ -32,6 +32,7 @@ typedef struct vka_img {
     struct vka_img *par;
     uint32_t rw_pend;
     int wt;
+    uint8_t sb_ok;
     uint32_t *gpu_px;
 } vka_img;
 typedef struct { uint64_t serial; } tex_t;
@@ -149,7 +150,9 @@ int main(void) {
     {
         vka_img *im = make_img(10, 64, 64, 64 * 64 * 4);
         tex_t t = {10};
+        im->sb_ok = 1;
         for (int i = 0; i < 10; i++) write_px(&t, im, i, 2, 0x1000u + (uint32_t)i);
+        assert(!im->sb_ok);
         assert(im->rw_pend == 10 && im->refs == 11 && im->wt == 1 && im->track == 0 && !im->cpu_dirty);
         drain_prepare();
         assert(im->rw_pend == 0 && im->refs == 1);

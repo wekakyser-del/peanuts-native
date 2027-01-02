@@ -60,6 +60,8 @@ def analyze(lines, warmup):
                     floor = FLOOR.search(line)
                     if floor:
                         sample['floor'] = int(floor[1])
+                    if group == '60':
+                        sample['near60'] = sample['fps'] >= 58
                     sample['miss'] = sample['fps'] < int(group) * .9
                     samples[group].append(sample)
                     if stable_from is None:
@@ -105,6 +107,9 @@ def describe(rows):
     misses = [r['miss'] for r in rows if 'miss' in r]
     if misses:
         out.append(f'below 90% of cap={sum(misses)}/{len(misses)}')
+    fast = [r['near60'] for r in rows if 'near60' in r]
+    if fast:
+        out.append(f'at least 58 fps={sum(fast)}/{len(fast)} ({100 * sum(fast) / len(fast):.1f}%)')
     panel = [r['panel'] for r in rows if 'panel' in r]
     if panel:
         counts = [sum(column) for column in zip(*panel)]

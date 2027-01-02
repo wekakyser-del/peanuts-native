@@ -18,10 +18,13 @@ class Pace(unittest.TestCase):
             '[fc-mode] scene=play target=40', pace(180, 36, 'KGSL 0 %'),
             pace(370, 35, 'KGSL 100 %'), pace(570, 40, 'not available'),
             '[fc-mode] scene=menu target=30', pace(700, 22, 'KGSL 100 %'),
+            '[fc-mode] scene=play target=60', pace(900, 58, 'KGSL 100 %'), pace(1100, 57.9, 'KGSL 100 %'),
         ], 0)
         report = fc.describe(rows['40'])
         self.assertIn('KGSL 100% requests=1/2', report)
         self.assertIn('below 90% of cap=1/3', report)
+        self.assertNotIn('at least 58', report)
+        self.assertIn('at least 58 fps=1/2 (50.0%)', fc.describe(rows['60']))
 
     def test_panel_samples(self):
         def pace(n):

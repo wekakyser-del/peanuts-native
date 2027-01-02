@@ -244,6 +244,34 @@ public final class FcPerformanceJvmTest {
         }
     }
 
+    private static void sixty() {
+        FcLoad l = new FcLoad();
+        for (int i = 0; i < 15; i++) {
+            int h = l.sample(i*500, i*25, 60, false, true, 50, 11, 10, true, 1, 1, 450);
+            assert h == (i >= 3 && i < 9 ? FcLoad.EARLY : 0); // no gain, back off
+        }
+        l.reset();
+        for (int i = 0; i <= 27; i++) {
+            int h = l.sample(i*500, i*25 + Math.max(0, i-3)*3, 60, false, true,
+                    i <= 3 ? 50 : 56, 11, 10, false, 1, 1, 450);
+            assert h == (i >= 3 && i < 27 ? FcLoad.EARLY : 0);
+        }
+        for (int cause = 0; cause < 7; cause++) {
+            l.reset();
+            for (int i = 0; i <= 3; i++)
+                assert l.sample(i*500, i*25, 60, false, true, 50, 11, 10, true, 1, 1, 450)
+                        == (i == 3 ? FcLoad.EARLY : 0);
+            int h = l.sample(2000, 100, cause == 0 ? 45 : 60, cause == 1, cause != 2, 50,
+                    cause == 3 ? 16 : 11, 10, true, cause == 4 ? 4 : 1, cause == 5 ? 2 : 1, cause == 6 ? 900 : 450);
+            assert (h & FcLoad.EARLY) == 0;
+        }
+        l.reset();
+        for (int i = 0; i <= 5; i++)
+            assert l.sample(i*500, i*30, 60, false, true, 60, 11, 8, true, 1, .6f, 430)
+                    == (i >= 4 ? FcLoad.SHORT_WAIT : 0);
+        assert l.sample(3000, 180, 60, false, true, 60, 11, 8, true, 1, 1.1f, 430) == 0;
+    }
+
     private static void steadyPlay() {
         for (int cap : new int[]{40, 45, 60}) {
             for (int cause = 0; cause < 9; cause++) {
@@ -379,6 +407,7 @@ public final class FcPerformanceJvmTest {
         guestWaits();
         heavyCamera();
         steadyPlay();
+        sixty();
         idleMenu();
         runqueue();
         checkWorkers();
